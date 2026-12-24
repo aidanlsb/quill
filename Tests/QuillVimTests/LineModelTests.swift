@@ -204,7 +204,7 @@ final class LineModelRegressionTests: XCTestCase {
         XCTAssertVim("a\nb\n", keys: "jj", "a\n█b\n")
         XCTAssertVim("a\nb\n", keys: "J", "a█ b\n")
         XCTAssertVim("a\nb\n", keys: "jJ", "a\n█b\n")
-        XCTAssertVim("a\n\nb\n", keys: "jd}", "a\n█\n")
+        XCTAssertVim("a\n\nb\n", keys: "jd}", "█a\n")
     }
 
     func testMotionsStepByGrapheme() {

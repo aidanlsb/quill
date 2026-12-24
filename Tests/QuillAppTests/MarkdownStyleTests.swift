@@ -35,8 +35,9 @@ final class MarkdownStyleTests: QuillAppTestCase {
         let quotePara = storage.attribute(.paragraphStyle, at: quoteAt, effectiveRange: nil) as? NSParagraphStyle
         XCTAssertGreaterThan(quotePara?.firstLineHeadIndent ?? 0, 4, "quote indent")
         let fence = (source as NSString).range(of: "let x = 1")
+        // A fenced block is washed as one rect behind the block, not per glyph.
         let wash = storage.attribute(.backgroundColor, at: fence.location, effectiveRange: nil) as? NSColor
-        XCTAssertTrue(Probe.sameColor(wash, light.codeBackground), "code wash")
+        XCTAssertNil(wash, "code block glyph wash")
         let fencePara = storage.attribute(.paragraphStyle, at: fence.location, effectiveRange: nil) as? NSParagraphStyle
         XCTAssertEqual(fencePara?.lineHeightMultiple ?? 0, light.lineHeight, accuracy: 0.01, "code height")
         XCTAssertEqual(fencePara?.paragraphSpacing ?? -1, 0, accuracy: 0.01, "code spacing")
@@ -85,8 +86,12 @@ final class MarkdownStyleTests: QuillAppTestCase {
         let light = QuillTheme.current(scheme: .light)
         let first = storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         XCTAssertEqual(first?.lineHeightMultiple ?? 0, light.lineHeight, accuracy: 0.01, "body height")
-        XCTAssertEqual(first?.paragraphSpacing ?? -1, light.paragraphSpacing, accuracy: 0.2, "body spacing")
+        XCTAssertEqual(first?.paragraphSpacing ?? -1, 0, accuracy: 0.01, "body spacing")
         XCTAssertEqual(first?.paragraphSpacingBefore ?? -1, 0, accuracy: 0.01, "body spacing before")
+        let blankAt = (source as NSString).range(of: "\n\n").location + 1
+        let blank = storage.attribute(.paragraphStyle, at: blankAt, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertEqual(blank?.paragraphSpacing ?? -1, light.blankLineSpacing, accuracy: 0.2, "blank line spacing")
+        XCTAssertGreaterThan(light.blankLineSpacing, 4, "paragraph gap")
         let table = light.tableParagraphStyle()
         XCTAssertEqual(table.lineHeightMultiple, light.lineHeight, accuracy: 0.01, "table height")
         XCTAssertEqual(table.paragraphSpacing, 0, accuracy: 0.01, "table spacing")
@@ -103,6 +108,106 @@ final class MarkdownStyleTests: QuillAppTestCase {
         XCTAssertGreaterThan(Probe.channel(light.backgroundColor, 0), 0.95)
         XCTAssertLessThan(Probe.channel(dark.backgroundColor, 0), 0.16)
         XCTAssertGreaterThan(Probe.channel(dark.textColor, 0), Probe.channel(dark.textColor, 2))
+    }
+
+    /// A hard line break inside a paragraph sits exactly one wrapped row below
+    /// the line above. Spacing on every text line made hard-wrapped prose look
+    /// like a stack of one-line paragraphs.
+    func testHardBreaksMatchSoftWrapRhythm() {
+        let words = Array(repeating: "alpha", count: 30).joined(separator: " ")
+        let source = "\(words)\nhard break one\nhard break two\n\nnext paragraph\n"
+        let harness = EditorHarness(text: source, size: NSSize(width: 220 + QuillMetrics.sideGutter * 2, height: 900), column: 220)
+        defer { harness.close() }
+        let tv = harness.view
+        tv.layoutAdapter.ensureFullLayout()
+        guard let lm = tv.textLayoutManager else {
+            XCTFail("rhythm layout")
+            return
+        }
+        let ns = source as NSString
+        let rows = Probe.drawnRows(tv).filter { $0.lowerBound < ns.range(of: "\n\n").location }
+        XCTAssertGreaterThan(rows.count, 3, "rhythm did not wrap")
+        let tops = rows.compactMap { Probe.segmentUnion(lm, range: NSRange(location: $0.lowerBound, length: 1))?.minY }
+        XCTAssertEqual(tops.count, rows.count, "rhythm rows")
+        let gaps = zip(tops.dropFirst(), tops).map { $0 - $1 }
+        guard let wrap = gaps.first else { return }
+        for (index, gap) in gaps.enumerated() {
+            XCTAssertEqual(gap, wrap, accuracy: 0.5, "rhythm row \(index + 1) gap \(gap) wrap \(wrap)")
+        }
+    }
+
+    /// Enter, `o`, and typing onto a blank line change which lines are blank
+    /// without changing any token. The spacing must follow anyway.
+    func testBlankLineSpacingFollowsEdits() {
+        let harness = EditorHarness(text: "One\nTwo\n\nThree\n")
+        defer { harness.close() }
+        let tv = harness.view
+        let theme = tv.theme
+        func spacing(line: Int) -> CGFloat {
+            let start = harness.engine.buffer.line(line).start
+            let style = tv.textStorage?.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle
+            return style?.paragraphSpacing ?? -1
+        }
+        XCTAssertEqual(spacing(line: 2), theme.blankLineSpacing, accuracy: 0.2, "blank at load")
+        harness.type("jjiX<Esc>")
+        XCTAssertEqual(spacing(line: 2), 0, accuracy: 0.2, "typed onto blank")
+        harness.type("u")
+        XCTAssertEqual(spacing(line: 2), theme.blankLineSpacing, accuracy: 0.2, "undo restores blank")
+        harness.type("ggA<CR><Esc>")
+        XCTAssertEqual(tv.string, "One\n\nTwo\n\nThree\n")
+        XCTAssertEqual(spacing(line: 0), 0, accuracy: 0.2, "split text line")
+        XCTAssertEqual(spacing(line: 1), theme.blankLineSpacing, accuracy: 0.2, "new blank line")
+        harness.type("jo<Esc>")
+        XCTAssertEqual(spacing(line: 3), theme.blankLineSpacing, accuracy: 0.2, "o blank line")
+    }
+
+    /// A fenced block is one rounded wash behind every row, fences included.
+    func testFencedBlockIsOneWash() {
+        let source = "Intro\n\n```swift\nlet x = 1\nlet longer = x + 2\n```\n\nAfter\n"
+        let harness = EditorHarness(text: source)
+        defer { harness.close() }
+        let tv = harness.view
+        tv.layoutAdapter.ensureFullLayout()
+        let blocks = tv.codeBlockRects(in: tv.bounds)
+        XCTAssertEqual(blocks.count, 1, "fence blocks \(blocks)")
+        guard let block = blocks.first, let lm = tv.textLayoutManager else { return }
+        let ns = source as NSString
+        for needle in ["```swift", "let x", "let longer", "```\n\nAfter"] {
+            let at = ns.range(of: needle).location
+            guard let glyph = Probe.segmentUnion(lm, range: NSRange(location: at, length: 1)) else {
+                XCTFail("fence glyph \(needle)")
+                continue
+            }
+            let inView = glyph.offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y)
+            XCTAssertTrue(block.contains(inView), "fence \(needle) \(inView) outside \(block)")
+        }
+        for needle in ["Intro", "After"] {
+            let at = ns.range(of: needle).location
+            guard let glyph = Probe.segmentUnion(lm, range: NSRange(location: at, length: 1)) else { continue }
+            let inView = glyph.offsetBy(dx: tv.textContainerOrigin.x, dy: tv.textContainerOrigin.y)
+            XCTAssertFalse(block.intersects(inView), "prose \(needle) inside the code wash")
+        }
+    }
+
+    /// One bar per quote, tall enough for every line and every wrapped row.
+    func testQuoteBarCoversWholeQuote() {
+        let long = String(repeating: "wrap ", count: 40)
+        let source = "Intro\n\n> first\n> \(long)\n> last\n\n> second quote\n"
+        let harness = EditorHarness(text: source)
+        defer { harness.close() }
+        let tv = harness.view
+        tv.layoutAdapter.ensureFullLayout()
+        let bars = tv.quoteBarRects(in: tv.bounds)
+        XCTAssertEqual(bars.count, 2, "quote bars \(bars)")
+        let ns = source as NSString
+        guard let bar = bars.first,
+              let top = tv.inkBox(at: ns.range(of: "first").location),
+              let bottom = tv.inkBox(at: ns.range(of: "last").location) else {
+            XCTFail("quote bar geometry")
+            return
+        }
+        XCTAssertEqual(bar.minY, top.glyph.minY, accuracy: 3, "quote bar top")
+        XCTAssertEqual(bar.maxY, bottom.glyph.maxY, accuracy: 3, "quote bar bottom")
     }
 
     private func paint(_ source: String) -> NSTextStorage {

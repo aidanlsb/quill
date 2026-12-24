@@ -16,7 +16,7 @@
 ## How to get to it (user POV)
 
 - Run `quill .` or `quill some/dir`, or press `-` from a file.
-- The page is a left-aligned list in a smaller mono face. Folders show a folder icon and a trailing `/`. The path sits in a small header. Your home directory reads as `~`.
+- The page is a left-aligned list in a smaller mono face. Folders show a folder icon and a trailing `/`. The path sits in a small header below the window buttons. Your home directory reads as `~`.
 - Move to an entry and press Enter.
 - Press `-` to go up.
 - Edit a name, add a line, or delete one. The row shows `rename`, `new`, `move`, `copy`, or a struck-through `delete` before you write.

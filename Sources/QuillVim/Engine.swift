@@ -9,6 +9,9 @@ public final class Engine {
     public var layout: any ScreenLayout
     public var clipboard: any Clipboard
     public var shiftWidth: Int = 2
+    /// Enter, `o`, and `O` keep the line's indentation and continue a markdown
+    /// list or blockquote. Off for directory listings.
+    public var continuesLines = true
     /// Lines Ctrl-d / Ctrl-u move when the user did not type a count.
     /// The host sets this to half the visible window. A count updates it, matching vim's `scroll`.
     public var scrollLineCount: Int = 10
@@ -25,6 +28,10 @@ public final class Engine {
     var unnamed = Register.empty
     var registers = RegisterStore()
     var visualAnchor: Int = 0
+    /// Visual mode waiting for `f`, `/`, or `r` to finish. The selection stays up.
+    private var suspendedVisual: Mode?
+    /// `.` on fewer lines than the original change covers the ones there are.
+    private var isRepeating = false
     private var jumpBack: [Int] = []
     private var jumpForward: [Int] = []
 
@@ -104,15 +111,18 @@ public final class Engine {
     public var unnamedRegister: Register { unnamed }
 
     public var visualSelection: Range<Int>? {
-        guard mode.isVisual else { return nil }
-        let a = min(visualAnchor, buffer.cursor)
+        let shape = suspendedVisual ?? mode
+        guard shape.isVisual else { return nil }
+        let a = min(min(visualAnchor, buffer.cursor), buffer.count)
         let b = max(visualAnchor, buffer.cursor)
-        if mode == .visualLine {
+        if shape == .visualLine {
             let l1 = buffer.lineIndex(containing: a)
             let l2 = buffer.lineIndex(containing: b)
             return buffer.linesRange(from: l1, through: l2)
         }
-        let end = b < buffer.count ? buffer.graphemeSpan(containing: b).upperBound : buffer.count
+        // On a line's break the selection takes the break, except the file's last one.
+        let limit = buffer.isEmpty ? 0 : buffer.line(buffer.lastLine).contentEnd
+        let end = b < limit ? buffer.graphemeSpan(containing: b).upperBound : limit
         return a..<max(a, end)
     }
 
@@ -310,7 +320,18 @@ public final class Engine {
         return result
     }
 
+    /// Control keys vim treats as another key everywhere.
+    private func canonical(_ event: KeyEvent) -> KeyEvent {
+        switch event.key {
+        case .ctrl("["), .ctrl("c"): return KeyEvent(.escape)
+        case .ctrl("m"), .ctrl("j"): return KeyEvent(.enter)
+        case .ctrl("h"): return KeyEvent(.backspace)
+        default: return event
+        }
+    }
+
     private func dispatch(_ event: KeyEvent) -> EngineResult {
+        let event = canonical(event)
         switch mode {
         case .insert:
             return handleInsert(event)
@@ -323,7 +344,10 @@ public final class Engine {
         case .findChar:
             return handleFindChar(event)
         case .normal, .visual, .visualLine, .operatorPending:
-            return handleNormalLike(event)
+            let result = handleNormalLike(event)
+            // A command that failed takes its count, operator, and register with it.
+            if result.beep, mode == .normal || mode == .operatorPending || mode.isVisual { resetParser() }
+            return result
         }
     }
 
@@ -342,6 +366,7 @@ public final class Engine {
         pendingMarkJump = nil
         mapPrefix = ""
         pendingAmbiguousCommand = nil
+        suspendedVisual = nil
         if mode == .operatorPending {
             mode = .normal
         }
@@ -377,12 +402,12 @@ public final class Engine {
                 mapPrefix = ""
                 statusMessage = ""
                 let replayed = replayUnmapped(buffered)
-                let motion = applyMotion(.down, find: nil)
+                let motion = applyMotion(.lineDown, find: nil)
                 return merge(replayed, motion)
             }
-            return applyMotion(.down, find: nil)
+            return applyMotion(.lineDown, find: nil)
         case .backspace:
-            return applyMotion(.left, find: nil)
+            return applyMotion(.leftAcrossLines, find: nil)
         case .left:
             return applyMotion(.left, find: nil)
         case .right:
@@ -395,7 +420,7 @@ public final class Engine {
             return .noop
         case .ctrl(let c):
             if c == "r" {
-                return redo()
+                return repeated(redo)
             }
             if c == "o" {
                 return jumpList(older: true)
@@ -518,6 +543,22 @@ public final class Engine {
             if ch == "$" {
                 return applyMotion(.lineEnd, find: nil)
             }
+            if ch == "e" {
+                return applyMotion(.wordEndBack, find: nil)
+            }
+            if ch == "E" {
+                return applyMotion(.WORDEndBack, find: nil)
+            }
+            if ch == "_" {
+                return applyMotion(.lastNonBlank, find: nil)
+            }
+            if ch == "J" {
+                return joinLines(count: count, spaced: false)
+            }
+            if let op = OperatorKind(afterG: ch) {
+                return handleOperatorKey(op)
+            }
+            resetParser()
             return beepResult()
         }
 
@@ -545,6 +586,12 @@ public final class Engine {
 
         if let op = OperatorKind(character: ch) {
             return handleOperatorKey(op)
+        }
+        if let op = operatorKind, op.doubledKey == ch {
+            return applyLinewiseOperator(op)
+        }
+        if mode.isVisual, let result = visualCommand(ch) {
+            return result
         }
 
         switch ch {
@@ -594,6 +641,14 @@ public final class Engine {
             return applyMotion(.firstNonBlank, find: nil)
         case "$":
             return applyMotion(.screenLineEnd, find: nil)
+        case "+":
+            return applyMotion(.lineDown, find: nil)
+        case "-":
+            return applyMotion(.lineUp, find: nil)
+        case "_":
+            return applyMotion(.currentLine, find: nil)
+        case "%":
+            return applyMotion(.matchPair, find: nil)
         case "{":
             return applyMotion(.paragraph(forward: false), find: nil)
         case "}":
@@ -626,20 +681,22 @@ public final class Engine {
         case "N":
             return applyMotion(.search(forward: false), find: nil)
         case "x":
-            if mode.isVisual { return applyOperatorToVisual(.delete) }
             return commandDeleteChars(count: effectiveCount(), enterInsert: false)
         case "s":
-            if mode.isVisual { return applyOperatorToVisual(.change) }
             return commandDeleteChars(count: effectiveCount(), enterInsert: true)
+        case "X":
+            return applyNamedCommand(motion: .left, op: .delete)
+        case "S":
+            return applyNamedCommand(linewise: true, op: .change)
         case "r":
             mode = .replaceChar
             return .noop
         case "~":
             return toggleCase(count: effectiveCount())
         case "J":
-            return joinLines(count: max(2, (count ?? 2)))
+            return joinLines(count: count, spaced: true)
         case "u":
-            return undo()
+            return repeated(undo)
         case "p":
             return put(after: true, count: effectiveCount())
         case "P":
@@ -671,13 +728,62 @@ public final class Engine {
             historyCursor = commandHistory.count
             return .noop
         case " ":
-            if mode == .normal {
-                return applyMotion(.right, find: nil)
-            }
-            return beepResult()
+            return applyMotion(.rightAcrossLines, find: nil)
         default:
             return beepResult()
         }
+    }
+
+    /// Keys that mean something else over a selection. Nil falls through to the
+    /// normal-mode meaning (motions).
+    private func visualCommand(_ ch: Character) -> EngineResult? {
+        switch ch {
+        case "x":
+            return applyOperatorToVisual(.delete)
+        case "s":
+            return applyOperatorToVisual(.change)
+        case "X", "D":
+            mode = .visualLine
+            return applyOperatorToVisual(.delete)
+        case "S", "C", "R":
+            mode = .visualLine
+            return applyOperatorToVisual(.change)
+        case "Y":
+            mode = .visualLine
+            return applyOperatorToVisual(.yank)
+        case "u":
+            return applyOperatorToVisual(.lowercase)
+        case "U":
+            return applyOperatorToVisual(.uppercase)
+        case "~":
+            return applyOperatorToVisual(.toggleCase)
+        case "J":
+            return joinLines(count: nil, spaced: true)
+        case "p", "P":
+            return putOverSelection(keepsRegister: ch == "P")
+        case "r":
+            suspendedVisual = mode
+            mode = .replaceChar
+            return .noop
+        case "o", "O":
+            let anchor = visualAnchor
+            visualAnchor = buffer.cursor
+            buffer.cursor = clampedVisual(anchor)
+            resetCurswant()
+            resetParser()
+            return .noop
+        case ".":
+            return beepResult()
+        default:
+            return nil
+        }
+    }
+
+    /// A selection's caret may stand on a line's break, but not past the last line.
+    private func clampedVisual(_ offset: Int) -> Int {
+        guard !buffer.isEmpty else { return 0 }
+        let limit = buffer.line(buffer.lastLine).contentEnd
+        return buffer.clampedCursor(min(offset, limit), normalMode: false)
     }
 
     /// Feeds a failed mapping back through the parser. The first character skips
@@ -730,12 +836,14 @@ public final class Engine {
 
     private func beginFind(_ kind: FindKind) -> EngineResult {
         pendingFind = kind
+        suspendedVisual = mode.isVisual ? mode : nil
         mode = .findChar
         return .noop
     }
 
     private func handleFindChar(_ event: KeyEvent) -> EngineResult {
-        let restore = operatorKind != nil ? Mode.operatorPending : Mode.normal
+        let restore = suspendedVisual ?? (operatorKind != nil ? Mode.operatorPending : Mode.normal)
+        suspendedVisual = nil
         let character: Character?
         switch event.key {
         case .character(let ch): character = ch
@@ -761,25 +869,34 @@ public final class Engine {
     private func repeatFind(opposite: Bool) -> EngineResult {
         guard var find = lastFind else { return beepResult() }
         if opposite { find.0 = find.0.reversed }
-        return applyMotion(.find(find.0), find: find)
+        return applyMotion(.findRepeat(find.0), find: find)
     }
 
     private func beginSearch(forward: Bool) -> EngineResult {
         searchForward = forward
+        suspendedVisual = mode.isVisual ? mode : nil
         mode = .search
         commandLine = forward ? "/" : "?"
         return .noop
     }
 
     private func enterVisual(line: Bool) -> EngineResult {
+        let wanted: Mode = line ? .visualLine : .visual
         if mode.isVisual {
-            mode = .normal
+            // The same key leaves; the other one changes the shape.
+            mode = mode == wanted ? .normal : wanted
+            buffer.cursor = mode == .normal ? buffer.clampedCursor(buffer.cursor, normalMode: true) : buffer.cursor
             resetParser()
             return .noop
         }
+        let extra = effectiveCount() - 1
         visualAnchor = buffer.cursor
-        mode = line ? .visualLine : .visual
+        mode = wanted
         resetParser()
+        if extra > 0 {
+            count = extra
+            return applyMotion(line ? .down : .right, find: nil)
+        }
         return .noop
     }
 
@@ -790,36 +907,24 @@ public final class Engine {
         if kind == .gotoLine, let c = count, c == 0 {
             motionCount = 0
         }
-        var cwAdjusted = kind
-        if operatorKind == .change, (kind == .word || kind == .WORD) {
-            let cls = buffer.isEmpty ? CharClass.whitespace : buffer.charClass(at: min(buffer.cursor, max(0, buffer.count - 1)))
-            if cls == .keyword || cls == .other {
-                cwAdjusted = kind == .WORD ? .WORDEnd : .wordEnd
-            }
+        if kind == .matchPair, count == nil, operatorCount == nil {
+            motionCount = 0
         }
         if operatorKind == nil, kind == .down || kind == .up {
             settleCurswant()
         }
         let resolved = MotionResolver.resolve(
-            cwAdjusted,
-            count: max(1, motionCount == 0 && kind == .gotoLine ? 1 : motionCount),
+            kind,
+            count: motionCount,
             buffer: buffer,
             layout: layout,
             find: find,
             searchPattern: searchPattern,
             searchForward: searchForward,
-            operatorPending: operatorKind != nil
+            operatorKind: operatorKind,
+            visual: mode.isVisual
         )
-        if kind == .gotoLine, count == 0 {
-            let last = MotionResolver.resolve(
-                .gotoLine,
-                count: 0,
-                buffer: buffer,
-                layout: layout
-            )
-            return finishMotion(last, kind: kind, find: find, motionCount: 0)
-        }
-        return finishMotion(resolved, kind: cwAdjusted, find: find, motionCount: max(1, motionCount))
+        return finishMotion(resolved, kind: kind, find: find, motionCount: motionCount)
     }
 
     private func finishMotion(
@@ -831,6 +936,7 @@ public final class Engine {
         if let op = operatorKind {
             if resolved.failed {
                 resetParser()
+                buffer.cursor = buffer.clampedCursor(resolved.position, normalMode: true)
                 return beepResult()
             }
             let spec = find.map { FindSpec(kind: $0.0, target: $0.1) }
@@ -838,16 +944,20 @@ public final class Engine {
         }
         if resolved.failed {
             resetParser()
+            if resolved.position != buffer.cursor {
+                buffer.cursor = mode.isVisual ? clampedVisual(resolved.position) : buffer.clampedCursor(resolved.position, normalMode: true)
+                resetCurswant()
+            }
             return beepResult()
         }
         if mode.isVisual {
-            buffer.cursor = buffer.clampedCursor(resolved.position, normalMode: true)
+            buffer.cursor = clampedVisual(resolved.position)
             updateCurswant(after: kind)
             resetParser()
             return .noop
         }
         switch kind {
-        case .gotoLine, .fileStart, .search:
+        case .gotoLine, .fileStart, .search, .paragraph, .sentence, .matchPair:
             recordJump(from: buffer.cursor)
         default:
             break
@@ -883,35 +993,61 @@ public final class Engine {
     }
 
     private func applyTextObject(_ object: TextObjectKind) -> EngineResult {
-        guard let (range, style) = TextObjectResolver.resolve(object, buffer: buffer) else {
+        if mode.isVisual { return selectTextObject(object) }
+        guard let op = operatorKind,
+              let span = TextObjectResolver.resolve(object, count: effectiveCount(), buffer: buffer),
+              let (range, style) = OperatorRange.compute(
+                  from: span.start, motion: span.motion, buffer: buffer, deleting: op == .delete
+              )
+        else {
             resetParser()
             return beepResult()
         }
-        if mode.isVisual {
-            visualAnchor = range.lowerBound
-            buffer.cursor = buffer.clampedCursor(buffer.graphemeStart(before: max(range.lowerBound + 1, range.upperBound)), normalMode: true)
-            if style == .linewise { mode = .visualLine }
-            resetParser()
-            return .noop
+        return applyOperator(op, range: range, style: style, target: .textObject(object), caret: span.start)
+    }
+
+    /// `viw` selects the object. On a selection already longer than one character
+    /// that runs forward, `aw`, `is`, and `ap` extend it by the next one.
+    private func selectTextObject(_ object: TextObjectKind) -> EngineResult {
+        var probe = buffer
+        let extends = object.extendsSelection && buffer.cursor > visualAnchor
+        if extends {
+            var next = TextStepper(buffer, at: buffer.cursor)
+            next.forwardSkippingLineEnd()
+            probe.cursor = next.position
         }
-        guard let op = operatorKind else {
+        guard probe.cursor > buffer.cursor || !extends,
+              let span = TextObjectResolver.resolve(object, count: effectiveCount(), buffer: probe),
+              span.linewise || span.inclusive || span.end > span.start
+        else {
             resetParser()
             return beepResult()
         }
-        return applyOperator(op, range: range, style: style, target: .textObject(object))
+        if !extends { visualAnchor = span.start }
+        buffer.cursor = clampedVisual(span.inclusive || span.linewise ? span.end : buffer.graphemeStart(before: span.end))
+        if span.linewise { mode = .visualLine }
+        resetCurswant()
+        resetParser()
+        return .noop
     }
 
     private func applyLinewiseOperator(_ op: OperatorKind) -> EngineResult {
         let n = effectiveCount()
         let line = buffer.lineIndex(containing: buffer.cursor)
+        // A count runs over what is left, but on the last line there is nothing to count.
+        if n > 1, line >= buffer.lastLine, !isRepeating {
+            resetParser()
+            return beepResult()
+        }
         let end = min(buffer.lastLine, line + n - 1)
         let range = buffer.linesRange(from: line, through: end)
-        return applyOperator(op, range: range, style: .linewise, target: .line)
+        return applyOperator(op, range: range, style: .linewise, target: .line(n), caret: op == .yank ? buffer.cursor : min(buffer.cursor, buffer.firstNonBlankCaret(onLine: end)))
     }
 
     private func applyNamedCommand(motion: MotionKind? = nil, linewise: Bool = false, op: OperatorKind) -> EngineResult {
         operatorKind = op
         operatorCount = count
+        count = nil
         if linewise {
             return applyLinewiseOperator(op)
         }
@@ -923,11 +1059,7 @@ public final class Engine {
     }
 
     private func applyOperatorToVisual(_ op: OperatorKind) -> EngineResult {
-        guard let range = visualSelection, !range.isEmpty || op == .indent || op == .unindent else {
-            mode = .normal
-            resetParser()
-            return beepResult()
-        }
+        guard let range = visualSelection else { return beepResult() }
         let style: RangeStyle = mode == .visualLine ? .linewise : .characterwise
         let target: RepeatTarget
         // `>` and `<` shift whole lines from any visual mode, so `.` repeats them by line.
@@ -939,7 +1071,7 @@ public final class Engine {
             // The replay counts characters, not UTF-16 units.
             target = .characterCount(max(1, buffer.graphemes(in: range).count))
         }
-        return applyOperator(op, range: range, style: style, target: target)
+        return applyOperator(op, range: range, style: style, target: target, caret: range.lowerBound)
     }
 
     private func applyOperator(
@@ -947,47 +1079,64 @@ public final class Engine {
         motion: ResolvedMotion,
         target: RepeatTarget
     ) -> EngineResult {
-        guard let (range, style) = OperatorRange.compute(from: buffer.cursor, motion: motion, buffer: buffer) else {
+        guard let (range, style) = OperatorRange.compute(from: buffer.cursor, motion: motion, buffer: buffer, deleting: op == .delete) else {
             resetParser()
             return beepResult()
         }
-        return applyOperator(op, range: range, style: style, target: target)
+        return applyOperator(op, range: range, style: style, target: target, caret: min(buffer.cursor, motion.position))
     }
 
     private func applyOperator(
         _ op: OperatorKind,
         range: Range<Int>,
         style: RangeStyle,
-        target: RepeatTarget
+        target: RepeatTarget,
+        caret: Int
     ) -> EngineResult {
         let n = effectiveCount()
         switch op {
         case .yank:
-            yank(range, style: style)
-            if style == .linewise {
-                let line = buffer.lineIndex(containing: range.lowerBound)
-                buffer.cursor = buffer.firstNonBlank(onLine: line)
-            }
+            if !range.isEmpty || style == .linewise { yank(range, style: style) }
+            buffer.cursor = buffer.clampedCursor(caret, normalMode: true)
+            resetCurswant()
             resetParser()
             mode = .normal
             return .noop
-        case .delete, .change:
+        case .lowercase, .uppercase, .toggleCase:
             beginTransaction()
-            let deleted = buffer.substring(range)
-            yank(range, style: style, deleting: true)
+            changeCase(in: range, op)
+            buffer.cursor = buffer.clampedCursor(caret, normalMode: true)
+            resetCurswant()
+            commitTransaction()
+            lastRepeatable = .operate(op, count: n, target: target, inserted: nil)
+            mode = .normal
+            resetParser()
+            return EngineResult(didChangeText: true, beep: false, actions: [])
+        case .delete, .change:
+            if range.isEmpty, op == .delete, style == .characterwise {
+                mode = .normal
+                buffer.cursor = buffer.clampedCursor(caret, normalMode: true)
+                resetParser()
+                return .noop
+            }
+            beginTransaction()
+            if !range.isEmpty || style == .linewise { yank(range, style: style, deleting: true) }
             if style == .linewise {
                 buffer.removeAnchors(in: range)
             }
             if style == .linewise, op == .change {
                 // `cc` empties the lines but keeps one to type on.
                 let keepsNewline = range.upperBound > range.lowerBound && buffer.character(at: range.upperBound - 1) == "\n"
-                replace(range.lowerBound..<(range.upperBound - (keepsNewline ? 1 : 0)), with: "")
-                buffer.cursor = range.lowerBound
+                // The indentation stays too, as it does for Enter and `o`.
+                let first = buffer.lineIndex(containing: range.lowerBound)
+                let from = continuesLines ? buffer.firstNonBlank(onLine: first) : range.lowerBound
+                replace(from..<(range.upperBound - (keepsNewline ? 1 : 0)), with: "")
+                buffer.cursor = from
             } else if style == .linewise {
                 let removed = buffer.linewiseDeletion(range)
                 replace(removed, with: "")
                 let landing = buffer.clampedCursor(removed.lowerBound, normalMode: true)
-                buffer.cursor = buffer.firstNonBlank(onLine: buffer.lineIndex(containing: landing))
+                buffer.cursor = buffer.firstNonBlankCaret(onLine: buffer.lineIndex(containing: landing))
             } else {
                 replace(range, with: "")
                 buffer.cursor = buffer.clampedCursor(range.lowerBound, normalMode: op == .delete)
@@ -995,8 +1144,8 @@ public final class Engine {
             resetCurswant()
             if op == .change {
                 lastRepeatable = .operate(.change, count: n, target: target, inserted: nil)
+                insertCount = 1
                 enterInsertMode(.change)
-                _ = deleted
                 return EngineResult(didChangeText: true, beep: false, actions: [])
             }
             commitTransaction()
@@ -1107,21 +1256,35 @@ public final class Engine {
             }
         case .I:
             let line = buffer.lineIndex(containing: buffer.cursor)
-            buffer.cursor = buffer.firstNonBlank(onLine: line)
+            let content = buffer.line(line).content
+            let first = buffer.firstNonBlankCaret(onLine: line)
+            // On a line of only blanks, type after them.
+            let onBlank = first < content.upperBound && (buffer.character(at: first) == " " || buffer.character(at: first) == "\t")
+            buffer.cursor = onBlank ? content.upperBound : first
         case .A:
             let line = buffer.lineIndex(containing: buffer.cursor)
             buffer.cursor = buffer.lineEnd(at: line)
         case .o:
             beginTransaction()
             let line = buffer.lineIndex(containing: buffer.cursor)
-            let insertAt = buffer.lineFullRange(at: line).upperBound
-            replace(insertAt..<insertAt, with: "\n")
-            buffer.cursor = buffer.line(line + 1).start
+            if let prefix = continuation(onLine: line)?.below, !prefix.isEmpty {
+                // Break at the end of this line's content so the prefix starts the new line.
+                let insertAt = buffer.line(line).contentEnd
+                replace(insertAt..<insertAt, with: "\n" + prefix)
+                buffer.cursor = buffer.line(line + 1).start + buffer.measure(prefix)
+            } else {
+                let insertAt = buffer.lineFullRange(at: line).upperBound
+                replace(insertAt..<insertAt, with: "\n")
+                buffer.cursor = buffer.line(line + 1).start
+            }
         case .O:
             beginTransaction()
+            let line = buffer.lineIndex(containing: buffer.cursor)
+            let prefix = continuation(onLine: line)?.above ?? ""
             let insertAt = buffer.bufferLine(containing: buffer.cursor).start
-            replace(insertAt..<insertAt, with: "\n")
-            buffer.cursor = insertAt
+            // An empty file has one empty line, and it stays below the new one.
+            replace(insertAt..<insertAt, with: prefix + (buffer.isEmpty ? "\n\n" : "\n"))
+            buffer.cursor = insertAt + buffer.measure(prefix)
         }
     }
 
@@ -1146,10 +1309,7 @@ public final class Engine {
         case .escape:
             return finishInsert()
         case .enter:
-            replace(buffer.cursor..<buffer.cursor, with: "\n")
-            buffer.cursor += 1
-            resetCurswant()
-            return EngineResult(didChangeText: true, beep: false, actions: [])
+            return insertLineBreak()
         case .backspace:
             if buffer.cursor == 0 { return beepResult() }
             let start = buffer.graphemeStart(before: buffer.cursor)
@@ -1202,9 +1362,64 @@ public final class Engine {
             return insertText(String(ch))
         case .text(let text):
             return insertText(text)
-        case .ctrl:
+        case .ctrl(let c):
+            if c == "w" || c == "u" { return deleteBackward(wholeLine: c == "u") }
             return beepResult()
         }
+    }
+
+    /// Ctrl-w and Ctrl-u in insert mode. At the start of a line both join it to the
+    /// one above; otherwise neither leaves the line.
+    private func deleteBackward(wholeLine: Bool) -> EngineResult {
+        if buffer.cursor == 0 { return beepResult() }
+        let lineStart = buffer.bufferLine(containing: buffer.cursor).start
+        var start = buffer.graphemeStart(before: buffer.cursor)
+        if buffer.cursor > lineStart {
+            if wholeLine {
+                let indent = buffer.firstNonBlank(onLine: buffer.lineIndex(containing: buffer.cursor))
+                start = indent < buffer.cursor ? indent : lineStart
+            } else {
+                while start > lineStart, buffer.charClass(at: start) == .whitespace { start = buffer.graphemeStart(before: start) }
+                let word = buffer.charClass(at: start)
+                while start > lineStart, buffer.charClass(at: buffer.graphemeStart(before: start)) == word {
+                    start = buffer.graphemeStart(before: start)
+                }
+            }
+        }
+        replace(start..<buffer.cursor, with: "")
+        buffer.cursor = start
+        resetCurswant()
+        return EngineResult(didChangeText: true, beep: false, actions: [])
+    }
+
+    /// Enter in insert mode. After the marker of a list item or quote, the new
+    /// line starts with the next marker; on an item that is only a marker, Enter
+    /// clears it and ends the list. Elsewhere the new line keeps the indentation.
+    private func insertLineBreak() -> EngineResult {
+        var text = "\n"
+        if continuesLines {
+            let line = buffer.bufferLine(containing: buffer.cursor)
+            let continuation = LineContinuation.parse(buffer.substring(line.content))
+            let column = buffer.cursor - line.start
+            if column >= continuation.prefixLength {
+                if continuation.isEmptyItem {
+                    replace(line.start..<line.contentEnd, with: "")
+                    buffer.cursor = line.start
+                    resetCurswant()
+                    return EngineResult(didChangeText: true, beep: false, actions: [])
+                }
+                text += continuation.below
+            }
+        }
+        replace(buffer.cursor..<buffer.cursor, with: text)
+        buffer.cursor += buffer.measure(text)
+        resetCurswant()
+        return EngineResult(didChangeText: true, beep: false, actions: [])
+    }
+
+    private func continuation(onLine line: Int) -> LineContinuation? {
+        guard continuesLines else { return nil }
+        return LineContinuation.parse(buffer.substring(buffer.line(line).content))
     }
 
     private func insertText(_ text: String) -> EngineResult {
@@ -1219,7 +1434,16 @@ public final class Engine {
     private func finishInsert() -> EngineResult {
         let inserted = insertedText()
         insertSpan = nil
-        if insertCount > 1, !inserted.isEmpty {
+        if insertCount > 1, insertKind == .o || insertKind == .O {
+            // A count on `o` opens that many lines.
+            for _ in 1..<insertCount {
+                let line = buffer.lineIndex(containing: buffer.cursor)
+                let text = "\n" + (continuation(onLine: line)?.below ?? "") + inserted
+                let at = buffer.line(line).contentEnd
+                replace(at..<at, with: text)
+                buffer.cursor = at + buffer.measure(text)
+            }
+        } else if insertCount > 1, !inserted.isEmpty {
             let extra = String(repeating: inserted, count: insertCount - 1)
             replace(buffer.cursor..<buffer.cursor, with: extra)
             buffer.cursor += buffer.measure(extra)
@@ -1243,6 +1467,7 @@ public final class Engine {
             let at = buffer.count
             replace(at..<at, with: "\n")
             buffer.cursor = at
+            groupBareLastLineStart = nil
         }
         if buffer.cursor > buffer.bufferLine(containing: buffer.cursor).start {
             buffer.cursor = buffer.graphemeStart(before: buffer.cursor)
@@ -1309,9 +1534,12 @@ public final class Engine {
         if range.isEmpty {
             abortTransaction()
             if enterInsert {
+                lastRepeatable = .operate(.change, count: count, target: .characterCount(count), inserted: nil)
+                insertCount = 1
                 enterInsertMode(.s)
                 return .noop
             }
+            resetParser()
             return beepResult()
         }
         yank(range, style: .characterwise, deleting: true)
@@ -1320,6 +1548,7 @@ public final class Engine {
         resetCurswant()
         if enterInsert {
             lastRepeatable = .operate(.change, count: count, target: .characterCount(count), inserted: nil)
+            insertCount = 1
             enterInsertMode(.s)
         } else {
             commitTransaction()
@@ -1330,33 +1559,53 @@ public final class Engine {
     }
 
     private func handleReplaceChar(_ event: KeyEvent) -> EngineResult {
-        mode = .normal
+        let selection = suspendedVisual == nil ? nil : visualSelection
+        mode = suspendedVisual ?? .normal
+        suspendedVisual = nil
         let replacementChar: Character?
         switch event.key {
         case .character(let ch): replacementChar = ch
         case .text(let text): replacementChar = text.first
+        case .enter: replacementChar = "\n"
         default: replacementChar = nil
         }
-        guard let ch = replacementChar, ch != "\n" else {
-            if event.key == .escape { return .noop }
-            return beepResult()
+        guard let ch = replacementChar else {
+            mode = .normal
+            buffer.clampCursor(normalMode: true)
+            resetParser()
+            return event.key == .escape ? .noop : beepResult()
         }
-        if buffer.isEmpty { return beepResult() }
+        mode = .normal
+        if let selection {
+            // Every character selected becomes `ch`; line breaks stay.
+            beginTransaction()
+            let graphemes = buffer.graphemes(in: selection)
+            replace(selection, with: graphemes.map { $0.character == "\n" ? "\n" : String(ch) }.joined())
+            buffer.cursor = buffer.clampedCursor(selection.lowerBound, normalMode: true)
+            resetCurswant()
+            commitTransaction()
+            lastRepeatable = .replace(count: max(1, graphemes.count), ch)
+            resetParser()
+            return EngineResult(didChangeText: true, beep: false, actions: [])
+        }
         let n = effectiveCount()
-        beginTransaction()
-        let line = buffer.lineIndex(containing: buffer.cursor)
-        let endLimit = buffer.lineEnd(at: line)
-        let end = buffer.endOfGraphemes(from: buffer.cursor, count: n, limit: endLimit)
-        guard buffer.cursor < end else {
-            abortTransaction()
+        let start = buffer.cursor
+        let limit = buffer.isEmpty ? 0 : buffer.bufferLine(containing: start).contentEnd
+        let end = buffer.endOfGraphemes(from: start, count: n, limit: limit)
+        // Like vim, a count past the end of the line replaces nothing.
+        guard start < end, buffer.graphemes(in: start..<end).count == n else {
+            resetParser()
             return beepResult()
         }
-        let replaced = buffer.graphemes(in: buffer.cursor..<end).count
-        let replacement = String(repeating: String(ch), count: replaced)
-        let start = buffer.cursor
-        replace(start..<end, with: replacement)
-        let lastStart = start + (replaced - 1) * String(ch).utf16.count
-        buffer.cursor = buffer.clampedCursor(lastStart, normalMode: true)
+        beginTransaction()
+        if ch == "\n" {
+            // Emptying the last line still leaves a line, which needs its own newline.
+            replace(start..<end, with: end == buffer.count ? "\n\n" : "\n")
+            buffer.cursor = buffer.clampedCursor(start + 1, normalMode: true)
+        } else {
+            replace(start..<end, with: String(repeating: String(ch), count: n))
+            buffer.cursor = buffer.clampedCursor(start + (n - 1) * String(ch).utf16.count, normalMode: true)
+        }
         resetCurswant()
         lastRepeatable = .replace(count: n, ch)
         resetParser()
@@ -1365,16 +1614,6 @@ public final class Engine {
     }
 
     private func toggleCase(count n: Int) -> EngineResult {
-        if mode.isVisual, let range = visualSelection {
-            beginTransaction()
-            toggleCase(in: range)
-            commitTransaction()
-            mode = .normal
-            resetCurswant()
-            lastRepeatable = .toggleCase(count: range.count)
-            resetParser()
-            return EngineResult(didChangeText: true, beep: false, actions: [])
-        }
         if buffer.isEmpty { return beepResult() }
         beginTransaction()
         let endLimit = buffer.bufferLine(containing: buffer.cursor).contentEnd
@@ -1382,7 +1621,7 @@ public final class Engine {
         for _ in 0..<n where end < endLimit {
             end = buffer.graphemeSpan(containing: end).upperBound
         }
-        toggleCase(in: buffer.cursor..<end)
+        changeCase(in: buffer.cursor..<end, .toggleCase)
         buffer.cursor = buffer.clampedCursor(end, normalMode: true)
         resetCurswant()
         lastRepeatable = .toggleCase(count: n)
@@ -1391,67 +1630,122 @@ public final class Engine {
         return EngineResult(didChangeText: true, beep: false, actions: [])
     }
 
-    private func toggleCase(in range: Range<Int>) {
+    private func changeCase(in range: Range<Int>, _ op: OperatorKind) {
         guard !range.isEmpty else { return }
         var out = ""
         out.reserveCapacity(range.count)
         for (_, ch) in buffer.graphemes(in: range.clamped(to: 0..<buffer.count)) {
-            if ch.isUppercase {
-                out += ch.lowercased()
-            } else if ch.isLowercase {
-                out += ch.uppercased()
-            } else {
-                out.append(ch)
+            switch op {
+            case .lowercase: out += ch.lowercased()
+            case .uppercase: out += ch.uppercased()
+            default: out += ch.isUppercase ? ch.lowercased() : ch.uppercased()
             }
         }
         replace(range, with: out)
     }
 
-    private func joinLines(count n: Int) -> EngineResult {
-        let line = buffer.lineIndex(containing: buffer.cursor)
-        let last = min(buffer.lastLine, line + max(1, n - 1))
-        if last == line { return beepResult() }
+    /// `J` and `gJ`, on a count of lines or on the selected ones. `J` puts one space
+    /// at each break unless the line already ends in one or the next starts with `)`.
+    private func joinLines(count typed: Int?, spaced: Bool) -> EngineResult {
+        let first: Int
+        var last: Int
+        if mode.isVisual, let range = visualSelection {
+            first = buffer.lineIndex(containing: range.lowerBound)
+            last = max(first + 1, min(buffer.lastLine, buffer.lineIndex(containing: max(range.lowerBound, range.upperBound - 1))))
+        } else {
+            first = buffer.lineIndex(containing: buffer.cursor)
+            last = first + max(2, typed ?? 2) - 1
+            if last > buffer.lastLine, (typed ?? 2) > 2 { last = buffer.lastLine }
+        }
+        mode = .normal
+        guard last <= buffer.lastLine, last > first else {
+            resetParser()
+            buffer.clampCursor(normalMode: true)
+            return beepResult()
+        }
         beginTransaction()
-        for _ in line..<last {
-            let current = buffer.lineIndex(containing: buffer.cursor)
-            if current + 1 > buffer.lastLine { break }
-            let end = buffer.lineEnd(at: current)
-            let nextContent = buffer.lineContentRange(at: current + 1)
-            var next = nextContent.lowerBound
-            while next < nextContent.upperBound {
-                let ch = buffer.character(at: next)
-                if ch == " " || ch == "\t" { next += 1; continue }
-                break
+        func lastCharacter(of range: Range<Int>) -> Character? {
+            range.isEmpty ? nil : buffer.character(at: buffer.graphemeStart(before: range.upperBound))
+        }
+        var tail = lastCharacter(of: buffer.line(first).content)
+        for _ in first..<last {
+            let end = buffer.line(first).contentEnd
+            let next = buffer.line(first + 1).content
+            var from = next.lowerBound
+            var glue = ""
+            if spaced {
+                while from < next.upperBound, buffer.character(at: from) == " " || buffer.character(at: from) == "\t" { from += 1 }
+                if from < next.upperBound, buffer.character(at: from) != ")", end > buffer.line(first).start,
+                   tail != " ", tail != "\t" {
+                    glue = " "
+                }
             }
-            let joinSpace: String
-            if end == buffer.line(current).start || nextContent.isEmpty {
-                joinSpace = ""
-            } else {
-                joinSpace = " "
-            }
-            let deleteTo = next
-            replace(end..<deleteTo, with: joinSpace)
+            tail = lastCharacter(of: from..<next.upperBound)
+            replace(end..<from, with: glue)
             buffer.cursor = end
         }
         buffer.clampCursor(normalMode: true)
         resetCurswant()
-        lastRepeatable = .join(count: n)
+        lastRepeatable = .join(count: last - first + 1, spaced: spaced)
+        resetParser()
+        commitTransaction()
+        return EngineResult(didChangeText: true, beep: false, actions: [])
+    }
+
+    private func registerForPut() -> Register {
+        switch pendingRegister {
+        case .clipboard:
+            let text = LineIndex.normalizingNewlines(clipboard.text)
+            return Register(text: text, style: text.hasSuffix("\n") ? .linewise : .characterwise)
+        case .unnamed:
+            return unnamed
+        default:
+            return registers.read(pendingRegister)
+        }
+    }
+
+    /// `p` over a selection swaps it with the register. `P` leaves the register alone.
+    private func putOverSelection(keepsRegister: Bool) -> EngineResult {
+        guard let range = visualSelection else { return beepResult() }
+        let source = registerForPut()
+        let n = effectiveCount()
+        let linewise = mode == .visualLine
+        let kept = (unnamed, registers)
+        beginTransaction()
+        pendingRegister = .unnamed
+        if !range.isEmpty { yank(range, style: linewise ? .linewise : .characterwise, deleting: true) }
+        if keepsRegister { (unnamed, registers) = kept }
+        if linewise { buffer.removeAnchors(in: range) }
+        var text = String(repeating: source.text, count: n)
+        var lead = 0
+        if linewise {
+            let endsWithBreak = range.upperBound > range.lowerBound && buffer.character(at: range.upperBound - 1) == "\n"
+            if source.style == .characterwise { text = String(repeating: source.text + "\n", count: n) }
+            if !endsWithBreak, text.hasSuffix("\n") { text.removeLast() }
+        } else if source.style == .linewise {
+            // Whole lines split the line the selection was on.
+            text = "\n" + text
+            lead = 1
+        }
+        replace(range, with: text)
+        installPutAnchors(source, at: range.lowerBound + lead)
+        let start = range.lowerBound + lead
+        if linewise || source.style == .linewise {
+            buffer.cursor = buffer.firstNonBlankCaret(onLine: min(buffer.lineIndex(containing: start), buffer.lastLine))
+        } else if text.isEmpty || text.contains("\n") {
+            buffer.cursor = buffer.clampedCursor(start, normalMode: true)
+        } else {
+            buffer.cursor = buffer.clampedCursor(buffer.graphemeStart(before: start + buffer.measure(text)), normalMode: true)
+        }
+        resetCurswant()
+        mode = .normal
         resetParser()
         commitTransaction()
         return EngineResult(didChangeText: true, beep: false, actions: [])
     }
 
     private func put(after: Bool, count n: Int) -> EngineResult {
-        let source: Register
-        switch pendingRegister {
-        case .clipboard:
-            let text = LineIndex.normalizingNewlines(clipboard.text)
-            source = Register(text: text, style: text.hasSuffix("\n") ? .linewise : .characterwise)
-        case .unnamed:
-            source = unnamed
-        default:
-            source = registers.read(pendingRegister)
-        }
+        let source = registerForPut()
         if source.text.isEmpty {
             resetParser()
             return beepResult()
@@ -1468,10 +1762,12 @@ public final class Engine {
             // An empty last line keeps its newline, since empty text after a final
             // newline is no line at all.
             let shift = after && !target.hasNewline ? 1 : 0
+            // `P` in an empty file goes above its one empty line.
+            if buffer.isEmpty, !after { text += "\n" }
             if shift == 1 { text = "\n" + (text == "\n" || text.hasSuffix("\n\n") ? text : String(text.dropLast())) }
             replace(insertAt..<insertAt, with: text)
             installPutAnchors(source, at: insertAt + shift)
-            buffer.cursor = buffer.firstNonBlank(onLine: min(buffer.lineIndex(containing: insertAt + shift), buffer.lastLine))
+            buffer.cursor = buffer.firstNonBlankCaret(onLine: min(buffer.lineIndex(containing: insertAt + shift), buffer.lastLine))
         } else {
             var at = buffer.cursor
             if after, !buffer.isEmpty {
@@ -1482,7 +1778,7 @@ public final class Engine {
             replace(at..<at, with: payload)
             installPutAnchors(source, at: at)
             let pastPut = at + buffer.measure(payload)
-            buffer.cursor = buffer.clampedCursor(pastPut > at ? buffer.graphemeStart(before: pastPut) : at, normalMode: true)
+            buffer.cursor = buffer.clampedCursor(pastPut > at && !payload.contains("\n") ? buffer.graphemeStart(before: pastPut) : at, normalMode: true)
         }
         resetCurswant()
         lastRepeatable = .put(after: after, count: n)
@@ -1538,43 +1834,50 @@ public final class Engine {
                 }
             }
         }
-        buffer.cursor = buffer.firstNonBlank(onLine: startLine)
+        buffer.cursor = buffer.firstNonBlankCaret(onLine: startLine)
         resetCurswant()
     }
 
     // MARK: Repeat / undo
 
+    /// `.` replays the last change. A count typed before it replaces the recorded one.
     private func repeatLast() -> EngineResult {
-        guard let command = lastRepeatable else { return beepResult() }
+        guard var command = lastRepeatable else { return beepResult() }
+        if count != nil { command = command.withCount(effectiveCount()) }
         resetParser()
+        isRepeating = true
+        defer { isRepeating = false }
         switch command {
         case .insert(let kind, let text, let n):
+            count = n
             _ = beginInsert(kind)
             if !text.isEmpty {
-                let repeated = String(repeating: text, count: max(1, n))
-                replace(buffer.cursor..<buffer.cursor, with: repeated)
-                buffer.cursor += buffer.measure(repeated)
+                replace(buffer.cursor..<buffer.cursor, with: text)
+                buffer.cursor += buffer.measure(text)
             }
             return finishInsertKeepingRepeatable(command)
-        case .operate(let op, let n, let target, let inserted):
+        case .operate(let op, _, let target, let inserted):
             operatorKind = op
-            operatorCount = n
-            count = nil
             let result: EngineResult
             switch target {
-            case .line:
-                count = n
+            case .line(let lines), .visualLines(let lines):
+                count = lines
                 result = applyLinewiseOperator(op)
             case .motion(let kind, let mc, let find):
                 count = mc
                 result = applyMotion(kind, find: find.map { ($0.kind, $0.target) })
             case .textObject(let obj):
+                count = command.count
                 result = applyTextObject(obj)
             case .characterCount(let c):
-                result = commandDeleteChars(count: c, enterInsert: op == .change)
-            case .visualLines(let lines):
-                count = lines
-                result = applyLinewiseOperator(op)
+                switch op {
+                case .delete, .change:
+                    operatorKind = nil
+                    result = commandDeleteChars(count: c, enterInsert: op == .change)
+                default:
+                    count = c
+                    result = applyMotion(.right, find: nil)
+                }
             }
             if op == .change, mode == .insert {
                 if let inserted, !inserted.isEmpty {
@@ -1589,11 +1892,11 @@ public final class Engine {
         case .replace(let n, let ch):
             count = n
             mode = .replaceChar
-            return handleReplaceChar(KeyEvent(.character(ch)))
+            return handleReplaceChar(KeyEvent(ch == "\n" ? .enter : .character(ch)))
         case .toggleCase(let n):
             return toggleCase(count: n)
-        case .join(let n):
-            return joinLines(count: n)
+        case .join(let n, let spaced):
+            return joinLines(count: n, spaced: spaced)
         case .put(let after, let n):
             return put(after: after, count: n)
         case .command(let id):
@@ -1661,6 +1964,18 @@ public final class Engine {
         groupInverse.removeAll(keepingCapacity: true)
     }
 
+    /// `3u`: as many steps as there are, up to the count.
+    private func repeated(_ step: () -> EngineResult) -> EngineResult {
+        let n = effectiveCount()
+        var result = step()
+        for _ in 1..<n where !result.beep {
+            let next = step()
+            if next.beep { break }
+            result = next
+        }
+        return result
+    }
+
     private func undo() -> EngineResult {
         guard let entry = undoStack.popLast() else { return beepResult() }
         redoStack.append(entry)
@@ -1699,13 +2014,12 @@ public final class Engine {
     private func handleSearchCollect(_ event: KeyEvent) -> EngineResult {
         switch event.key {
         case .escape:
-            mode = .normal
-            commandLine = ""
+            leaveSearch()
+            resetParser()
             return .noop
         case .enter:
             let pattern = String(commandLine.dropFirst())
-            mode = .normal
-            commandLine = ""
+            leaveSearch()
             if !pattern.isEmpty {
                 searchPattern = pattern
             }
@@ -1713,8 +2027,8 @@ public final class Engine {
             return applyMotion(.search(forward: true), find: nil)
         case .backspace:
             if commandLine.count <= 1 {
-                mode = .normal
-                commandLine = ""
+                leaveSearch()
+                resetParser()
                 return .noop
             }
             commandLine.removeLast()
@@ -1728,6 +2042,13 @@ public final class Engine {
         default:
             return .noop
         }
+    }
+
+    /// Back to the mode `/` was typed in: a selection or a waiting operator goes on.
+    private func leaveSearch() {
+        mode = suspendedVisual ?? (operatorKind != nil ? .operatorPending : .normal)
+        suspendedVisual = nil
+        commandLine = ""
     }
 
     private func handleCommandLine(_ event: KeyEvent) -> EngineResult {
@@ -1850,7 +2171,7 @@ public final class Engine {
             let current = buffer.lineIndex(containing: buffer.cursor)
             let target = resolveAddress(parsed.rangeEnd ?? parsed.rangeStart, current: current, last: last)
             recordJump(from: buffer.cursor)
-            buffer.cursor = buffer.clampedCursor(buffer.firstNonBlank(onLine: target), normalMode: true)
+            buffer.cursor = buffer.clampedCursor(buffer.firstNonBlankCaret(onLine: target), normalMode: true)
             resetCurswant()
             return .noop
         default:
@@ -1926,7 +2247,7 @@ public final class Engine {
         }
         // Like vim, the caret goes to the last line changed.
         let landing = buffer.lineIndex(containing: buffer.count - lastChangedFromEnd)
-        buffer.cursor = buffer.firstNonBlank(onLine: min(landing, buffer.lastLine))
+        buffer.cursor = buffer.firstNonBlankCaret(onLine: min(landing, buffer.lastLine))
         resetCurswant()
         commitTransaction()
         return EngineResult(didChangeText: true, beep: false, actions: [])

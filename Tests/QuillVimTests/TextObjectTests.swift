@@ -29,7 +29,7 @@ final class TextObjectTests: XCTestCase {
 
     func testQuoteObjects() {
         XCTAssertVim("say \"he█llo\" now", keys: "di\"", "say \"█\" now")
-        XCTAssertVim("say \"he█llo\" now", keys: "da\"", "say █ now")
+        XCTAssertVim("say \"he█llo\" now", keys: "da\"", "say █now")
         XCTAssertVim("a 'x█y' b", keys: "di'", "a '█' b")
         XCTAssertVim("a `x█y` b", keys: "di`", "a `█` b")
     }
@@ -56,6 +56,6 @@ final class TextObjectTests: XCTestCase {
 
     func testYankInnerWord() {
         let e = vim("hello wo█rld now", keys: "yiwP")
-        XCTAssertEqual(e.text, "hello woworldrld now")
+        XCTAssertEqual(e.text, "hello worldworld now")
     }
 }

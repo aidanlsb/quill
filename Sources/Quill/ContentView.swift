@@ -3,133 +3,47 @@ import SwiftUI
 import QuillFS
 import QuillWorkspace
 
-struct ContentView: View {
-    @Bindable var model: AppModel
-
-    private var editorBackground: NSColor {
-        model.document.isDirectory ? model.theme.directoryBackgroundColor : model.theme.backgroundColor
-    }
-
-    var body: some View {
-        let _ = StartupProbe.markOnce("contentBody")
-        ZStack {
-            EditorView(model: model, diagnostics: model.diagnosticRanges, refresh: model.document.refreshID)
-                .background(Color(editorBackground))
-            if model.picker != nil {
-                PickerPanel(model: model)
-            }
-            if !model.completions.isEmpty && model.picker == nil {
-                VStack {
-                    Spacer()
-                    HStack {
-                        CompletionList(
-                            names: model.completions,
-                            selection: model.completionIndex,
-                            text: Color(model.theme.textColor),
-                            background: Color(model.theme.backgroundColor),
-                            accent: Color(model.theme.accentColor)
-                        ) { model.applyCompletion($0) }
-                        Spacer()
-                    }
-                    .padding(.leading, QuillMetrics.sideGutter)
-                    .padding(.bottom, QuillMetrics.verticalInset)
-                }
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if !model.focusMode {
-                StatusBar(model: model)
-            }
-        }
-        .sheet(isPresented: Binding(
-            get: { if case .confirmFilesystem = model.prompt { true } else { false } },
-            set: { presented in
-                if !presented, case .confirmFilesystem = model.prompt { model.dismissConfirm() }
-            }
-        )) {
-            ConfirmSheet(
-                ops: model.pendingOps,
-                warning: model.confirmWarning,
-                onConfirm: model.applyPendingOps,
-                onCancel: model.dismissConfirm
-            )
-        }
-        .sheet(isPresented: Binding(
-            get: { if case .unsaved = model.prompt { true } else { false } },
-            set: { presented in
-                if !presented, case .unsaved = model.prompt { model.cancelNavigation() }
-            }
-        )) {
-            UnsavedSheet(
-                message: model.message,
-                onSave: model.saveAndContinue,
-                onDiscard: model.discardAndContinue,
-                onCancel: model.cancelNavigation
-            )
-        }
-    }
-}
-
-struct StatusBar: View {
-    var model: AppModel
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Text(model.document.engine.mode.displayName)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Color(model.theme.accentColor))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color(model.theme.accentColor).opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            Text(model.document.title)
-            if model.document.modified {
-                Text("·")
-            }
-            if !model.message.isEmpty {
-                Text(model.message)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Text(model.cursorLabel)
-        }
-        .font(.system(size: 11, design: .monospaced))
-        .foregroundStyle(Color(model.theme.dimColor))
-        .padding(.horizontal, model.document.isDirectory ? QuillMetrics.directoryIconLeading : QuillMetrics.sideGutter)
-        .padding(.vertical, 10)
-        .background(Color(model.document.isDirectory ? model.theme.directoryBackgroundColor : model.theme.backgroundColor))
-    }
-}
-
+/// Names that finish the wikilink or word at the caret.
 struct CompletionList: View {
+    static let rowHeight: CGFloat = 26
+    static let padding: CGFloat = 5
+
     var names: [String]
     var selection: Int
     var text: Color
     var background: Color
-    var accent: Color = Color(red: 0.62, green: 0.34, blue: 0.22)
+    var accent: Color
     var choose: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-                Button(name) { choose(name) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(names.enumerated()), id: \.offset) { index, name in
+                    Button { choose(name) } label: {
+                        Text(name)
+                            .font(.system(size: 13))
+                            .lineLimit(1)
+                            .foregroundStyle(text)
+                            .padding(.horizontal, 9)
+                            .frame(maxWidth: .infinity, minHeight: Self.rowHeight, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
                     .buttonStyle(.plain)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(text)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(index == selection ? accent.opacity(0.14) : Color.clear)
+                    .background(
+                        index == selection ? accent.opacity(0.14) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                }
             }
+            .padding(Self.padding)
         }
-        .padding(.vertical, 4)
-        .frame(minWidth: 180, alignment: .leading)
+        .scrollIndicators(.never)
         .background(background)
+        .clipShape(RoundedRectangle(cornerRadius: QuillMetrics.panelRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: QuillMetrics.panelRadius, style: .continuous)
                 .strokeBorder(text.opacity(0.12), lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 

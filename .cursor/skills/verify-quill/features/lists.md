@@ -1,6 +1,6 @@
 # Lists
 
-A bulleted, numbered, or task list stays plain markdown. List items sit in a gutter to the right of body paragraphs, with a heavier accent-colored marker and more space after each item than the line spacing inside one item. When a list item wraps, the marker stays in that gutter, the following screen rows start under the first character of the item text, and those continuation rows use the same tight body line height. Nested items hang under their own marker. Vim motions still follow the screen rows TextKit drew, and the buffer is not rewritten.
+A bulleted, numbered, or task list stays plain markdown. List items sit in a gutter to the right of body paragraphs, with a heavier accent-colored marker and more space after each item than the line spacing inside one item. When a list item wraps, the marker stays in that gutter, the following screen rows start under the first character of the item text, and those continuation rows use the same tight body line height. Nested items hang under their own marker. Vim motions still follow the screen rows TextKit drew, and the buffer is not rewritten. In insert mode, Enter after a marker starts the next item (`- `, the next number, an open `[ ] `, `> `); Enter on an item that is only a marker clears it and ends the list. `o` and `O` carry the marker too, and any indented line keeps its indentation. Directory listings do not continue lines.
 
 ## Sub-features
 

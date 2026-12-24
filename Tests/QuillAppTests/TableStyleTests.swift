@@ -21,7 +21,7 @@ extension Probe {
             "table background theme",
             failures: failures
         )
-        check(light.tableHeaderRule.alphaComponent > light.tableRowRule.alphaComponent, "table rule weight", failures: failures)
+        check(light.tableHeaderRule.alphaComponent > light.tableBackground.alphaComponent, "table rule weight", failures: failures)
 
         let storage = NSTextStorage(string: ragged)
         MarkdownStyler.restyle(storage, theme: light, spans: [])
@@ -41,15 +41,12 @@ extension Probe {
             "table pipe",
             failures: failures
         )
-        check(
-            sameColor(storage.attribute(.backgroundColor, at: body.text.lowerBound, effectiveRange: nil) as? NSColor, light.tableBackground),
-            "table background",
-            failures: failures
-        )
-        let headerUnderline = storage.attribute(.underlineStyle, at: header.text.lowerBound, effectiveRange: nil) as? NSNumber
-        let bodyUnderline = storage.attribute(.underlineStyle, at: body.text.lowerBound, effectiveRange: nil) as? NSNumber
-        check(headerUnderline?.intValue == NSUnderlineStyle.single.rawValue, "table rule header", failures: failures)
-        check(bodyUnderline?.intValue == NSUnderlineStyle.single.rawValue, "table rule row", failures: failures)
+        // The wash and the header rule are drawn behind the block, not per glyph.
+        for cell in [header, body] {
+            let at = cell.text.lowerBound
+            check(storage.attribute(.backgroundColor, at: at, effectiveRange: nil) == nil, "table glyph background", failures: failures)
+            check(storage.attribute(.underlineStyle, at: at, effectiveRange: nil) == nil, "table glyph underline", failures: failures)
+        }
         let para = storage.attribute(.paragraphStyle, at: body.text.lowerBound, effectiveRange: nil) as? NSParagraphStyle
         check(para?.lineBreakMode == .byWordWrapping, "table rows wrap", failures: failures)
         check(
@@ -441,24 +438,20 @@ extension Probe {
             return
         }
         let header = text.utf16.distance(from: text.startIndex, to: headerRange.lowerBound)
-        let viewTheme = tv.theme
         let styledFont = storage.attribute(.font, at: header, effectiveRange: nil) as? NSFont
         check(styledFont?.isFixedPitch == true, "table break header before", failures: failures)
-        check(
-            sameColor(storage.attribute(.backgroundColor, at: header, effectiveRange: nil) as? NSColor, viewTheme.tableBackground),
-            "table break background before",
-            failures: failures
-        )
+        let washes = tv.tableRects(in: tv.bounds)
+        check(washes.count == 1, "table wash count \(washes.count)", failures: failures)
+        if let wash = washes.first, let rule = wash.rule {
+            check(wash.block.contains(rule), "table rule \(rule) outside \(wash.block)", failures: failures)
+        } else {
+            failures.append("table header rule missing")
+        }
         _ = tv.press("jdd")
         tv.layoutSubtreeIfNeeded()
         let afterFont = storage.attribute(.font, at: header, effectiveRange: nil) as? NSFont
         check(afterFont?.isFixedPitch != true, "table break header still mono", failures: failures)
-        let afterBackground = storage.attribute(.backgroundColor, at: header, effectiveRange: nil) as? NSColor
-        check(
-            afterBackground == nil || !sameColor(afterBackground, viewTheme.tableBackground),
-            "table break background still painted",
-            failures: failures
-        )
+        check(tv.tableRects(in: tv.bounds).isEmpty, "table break wash still drawn", failures: failures)
         check(!engine.text.contains("| :---"), "table break delimiter remains", failures: failures)
     }
 

@@ -121,7 +121,7 @@ final class RepeatUndoTests: XCTestCase {
     func testYankIsNotRepeated() {
         let e = vim("█abc def", keys: "ywwdw.")
         // dw then . should delete two words from "def", not replay yank
-        XCTAssertEqual(e.text, "abc ")
+        XCTAssertEqual(e.text, "abc")
     }
 
     func testUndoJoin() {

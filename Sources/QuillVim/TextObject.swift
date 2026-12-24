@@ -12,6 +12,14 @@ public enum TextObjectKind: Equatable, Sendable {
     case innerBracket(Character, Character)
     case aBracket(Character, Character)
 
+    /// Repeating it in visual mode adds the next one to the selection.
+    var extendsSelection: Bool {
+        switch self {
+        case .innerQuote, .aQuote, .innerBracket, .aBracket: return false
+        default: return true
+        }
+    }
+
     public static func parse(inner: Bool, specifier: Character) -> TextObjectKind? {
         switch (inner, specifier) {
         case (true, "w"): return .innerWord
@@ -48,25 +56,41 @@ public enum TextObjectKind: Equatable, Sendable {
     }
 }
 
+/// Where a text object starts and ends, before an operator applies the same
+/// line-break rules it applies to motions.
+struct TextObjectSpan {
+    var start: Int
+    var end: Int
+    var inclusive: Bool
+    var linewise = false
+
+    var motion: ResolvedMotion { .move(end, inclusive: inclusive, linewise: linewise) }
+}
+
 enum TextObjectResolver {
-    static func resolve(_ kind: TextObjectKind, buffer: TextBuffer) -> (Range<Int>, RangeStyle)? {
+    static func resolve(
+        _ kind: TextObjectKind,
+        count: Int = 1,
+        buffer: TextBuffer
+    ) -> TextObjectSpan? {
+        if buffer.isEmpty { return nil }
         switch kind {
         case .innerWord:
-            return word(buffer, inner: true, big: false)
+            return word(buffer, count: count, inner: true, big: false)
         case .aWord:
-            return word(buffer, inner: false, big: false)
+            return word(buffer, count: count, inner: false, big: false)
         case .innerWORD:
-            return word(buffer, inner: true, big: true)
+            return word(buffer, count: count, inner: true, big: true)
         case .aWORD:
-            return word(buffer, inner: false, big: true)
+            return word(buffer, count: count, inner: false, big: true)
         case .innerSentence:
-            return sentence(buffer, inner: true)
+            return sentence(buffer, count: count, inner: true)
         case .aSentence:
-            return sentence(buffer, inner: false)
+            return sentence(buffer, count: count, inner: false)
         case .innerParagraph:
-            return paragraph(buffer, inner: true)
+            return paragraph(buffer, count: count, inner: true)
         case .aParagraph:
-            return paragraph(buffer, inner: false)
+            return paragraph(buffer, count: count, inner: false)
         case .innerQuote(let q):
             return quotes(buffer, quote: q, inner: true)
         case .aQuote(let q):
@@ -78,175 +102,193 @@ enum TextObjectResolver {
         }
     }
 
-    private static func isBlank(_ buffer: TextBuffer, _ offset: Int) -> Bool {
-        guard offset >= 0, offset < buffer.count else { return true }
-        let c = buffer.charClass(at: offset)
-        return c == .whitespace || c == .newline
-    }
+    /// `iw` / `aw`. Stays on the line unless a count asks for more.
+    private static func word(_ buffer: TextBuffer, count: Int, inner: Bool, big: Bool) -> TextObjectSpan? {
+        var at = TextStepper(buffer, at: buffer.cursor)
+        at.startOfRun(big: big)
+        var start = at.position
+        var inclusive = true
+        var takesTrailing = false
+        func stepLeft(_ at: inout TextStepper) -> Bool {
+            if at.isAtLineStart { return false }
+            _ = at.backward()
+            return true
+        }
 
-    private static func word(_ buffer: TextBuffer, inner: Bool, big: Bool) -> (Range<Int>, RangeStyle)? {
-        if buffer.isEmpty { return nil }
-        let cursor = buffer.clampedCursor(min(buffer.cursor, buffer.graphemeStart(before: buffer.count)), normalMode: false)
-        func next(_ off: Int) -> Int { buffer.nextGrapheme(after: off) }
-        func previous(_ off: Int) -> Int { buffer.graphemeStart(before: off) }
-        func isNewline(_ off: Int) -> Bool { buffer.charClass(at: off) == .newline }
-        let onBlank = isBlank(buffer, cursor)
-
-        var start = cursor
-        var end = cursor
-
-        if onBlank {
-            while start > 0, isBlank(buffer, previous(start)), !isNewline(previous(start)) {
-                start = previous(start)
+        if (at.wordClass(big: big) == .blank) == !inner {
+            guard at.wordEnd(count: 1, big: big, stays: true, stopsOnEmptyLine: true) else { return nil }
+        } else {
+            _ = at.nextWord(count: 1, big: big, stopsAtLineEnd: true)
+            if at.isAtLineStart {
+                at.backwardSkippingLineEnd()
+            } else {
+                _ = at.backward()
             }
-            while end < buffer.count, isBlank(buffer, end), !isNewline(end) {
-                end = next(end)
-            }
+            takesTrailing = !inner
+        }
+        for remaining in stride(from: count - 1, to: 0, by: -1) {
+            inclusive = true
+            if at.forwardSkippingLineEnd() == .edge { return nil }
             if inner {
-                return (start..<end, .characterwise)
-            }
-            // aw on whitespace includes the following word
-            var w = end
-            while w < buffer.count, isBlank(buffer, w) { w = next(w) }
-            if w < buffer.count {
-                let cls = buffer.charClass(at: w)
-                w = next(w)
-                while w < buffer.count, matches(buffer.charClass(at: w), cls, big: big) {
-                    w = next(w)
+                if at.wordClass(big: big) == .blank {
+                    _ = at.nextWord(count: 1, big: big, stopsAtLineEnd: true)
+                    if !stepLeft(&at) { inclusive = false }
+                } else if !at.wordEnd(count: 1, big: big, stays: true, stopsOnEmptyLine: true) {
+                    return nil
                 }
-                end = w
+            } else if at.wordClass(big: big) == .blank {
+                if !at.wordEnd(count: 1, big: big, stays: true, stopsOnEmptyLine: true) { return nil }
+            } else {
+                if !at.nextWord(count: 1, big: big, stopsAtLineEnd: true), remaining > 1 { return nil }
+                if !stepLeft(&at) { inclusive = false }
             }
-            return (start..<end, .characterwise)
         }
-
-        let cls = buffer.charClass(at: cursor)
-        while start > 0, matches(buffer.charClass(at: previous(start)), cls, big: big) {
-            start = previous(start)
+        if takesTrailing, at.wordClass(big: big) != .blank || (at.isAtLineStart && !inclusive) {
+            // No blank after the word: take the ones before it, but not indentation.
+            var lead = TextStepper(buffer, at: start)
+            if stepLeft(&lead) {
+                lead.startOfRun(big: big)
+                if lead.wordClass(big: big) == .blank, !lead.isAtLineStart { start = lead.position }
+            }
         }
-        end = next(cursor)
-        while end < buffer.count, matches(buffer.charClass(at: end), cls, big: big) {
-            end = next(end)
-        }
-        if inner {
-            return (start..<end, .characterwise)
-        }
-        // trailing whitespace (not crossing newline), else leading
-        var trail = end
-        while trail < buffer.count, isBlank(buffer, trail), !isNewline(trail) {
-            trail = next(trail)
-        }
-        if trail > end {
-            return (start..<trail, .characterwise)
-        }
-        var lead = start
-        while lead > 0, isBlank(buffer, previous(lead)), !isNewline(previous(lead)) {
-            lead = previous(lead)
-        }
-        return (lead..<end, .characterwise)
+        // An empty last line has no word to go forward to.
+        if at.position < start { return TextObjectSpan(start: start, end: start, inclusive: false) }
+        return TextObjectSpan(start: start, end: at.position, inclusive: inclusive)
     }
 
-    private static func matches(_ a: CharClass, _ b: CharClass, big: Bool) -> Bool {
-        if big { return a.isWORD && b.isWORD }
-        return a == b && a.isWord
-    }
-
-    private static func sentence(_ buffer: TextBuffer, inner: Bool) -> (Range<Int>, RangeStyle)? {
-        if buffer.isEmpty { return nil }
-        func next(_ off: Int) -> Int { buffer.nextGrapheme(after: off) }
-        var s = buffer.cursor
-        // Walk back to previous sentence end, then skip whitespace for start.
-        var i = buffer.clampedCursor(min(buffer.cursor, buffer.graphemeStart(before: buffer.count)), normalMode: false)
-        while i > 0, !MotionResolver.isSentenceEnd(buffer, at: i) {
-            i = buffer.graphemeStart(before: i)
+    private static func sentence(_ buffer: TextBuffer, count: Int, inner: Bool) -> TextObjectSpan? {
+        let origin = TextStepper(buffer, at: buffer.cursor)
+        var at = origin
+        _ = at.sentence(count: 1, forward: true)
+        var start = origin
+        var probe = origin
+        while probe.isWhite {
+            if probe.forwardSkippingLineEnd() == .edge { break }
         }
-        if MotionResolver.isSentenceEnd(buffer, at: i) {
-            s = next(i)
-            while s < buffer.count {
-                let ch = buffer.character(at: s)
-                if ch == " " || ch == "\t" || ch == "\n" { s = next(s); continue }
-                break
+        let startsBlank = probe.position == at.position
+        if startsBlank {
+            start.firstBlankBefore()
+        } else {
+            _ = at.sentence(count: 1, forward: false)
+            start = at
+        }
+        var steps = inner ? count - (startsBlank ? 1 : 0) : count * 2
+        if steps > 0 {
+            var atSentenceStart = true
+            while steps > 0 {
+                steps -= 1
+                _ = at.sentence(count: 1, forward: true)
+                if atSentenceStart { at.firstBlankBefore() }
+                if steps == 0 || atSentenceStart { at.backwardSkippingLineEnd() }
+                atSentenceStart.toggle()
             }
         } else {
-            s = 0
+            at.backwardSkippingLineEnd()
         }
-        var e = buffer.cursor
-        while e < buffer.count, !MotionResolver.isSentenceEnd(buffer, at: e) {
-            e = next(e)
-        }
-        if e < buffer.count, MotionResolver.isSentenceEnd(buffer, at: e) {
-            e = next(e)
-            while e < buffer.count {
-                let ch = buffer.character(at: e)
-                if ch == ")" || ch == "]" || ch == "\"" || ch == "'" { e = next(e); continue }
-                break
-            }
-            if !inner {
-                while e < buffer.count {
-                    let ch = buffer.character(at: e)
-                    if ch == " " || ch == "\t" || ch == "\n" { e = next(e); continue }
-                    break
-                }
+        if !inner {
+            if startsBlank {
+                at.firstBlankBefore()
+                if at.isWhite { at.backwardSkippingLineEnd() }
+            } else if !at.isWhite {
+                start.firstBlankBefore()
             }
         }
-        if s >= e { return nil }
-        return (s..<e, .characterwise)
+        let inclusive = at.forwardSkippingLineEnd() == .edge
+        return TextObjectSpan(start: start.position, end: at.position, inclusive: inclusive)
     }
 
     /// `ip` is the run of lines sharing the cursor line's blankness. `ap` adds the
     /// run after it, or for a paragraph at the end of the buffer the blanks before it.
-    private static func paragraph(_ buffer: TextBuffer, inner: Bool) -> (Range<Int>, RangeStyle)? {
-        if buffer.isEmpty { return nil }
+    private static func paragraph(_ buffer: TextBuffer, count: Int, inner: Bool) -> TextObjectSpan? {
         let last = buffer.lastLine
-        let line = min(buffer.lineIndex(containing: buffer.cursor), last)
-        let blank = buffer.isBlankLine(line)
-        var startLine = line
-        while startLine > 0, buffer.isBlankLine(startLine - 1) == blank { startLine -= 1 }
-        var endLine = line
-        while endLine < last, buffer.isBlankLine(endLine + 1) == blank { endLine += 1 }
-        if !inner {
-            if endLine < last {
-                endLine += 1
-                while endLine < last, buffer.isBlankLine(endLine + 1) != blank { endLine += 1 }
-            } else if !blank, startLine > 0 {
-                startLine -= 1
-                while startLine > 0, buffer.isBlankLine(startLine - 1) { startLine -= 1 }
+        func white(_ line: Int) -> Bool {
+            buffer.substring(buffer.line(line).content).allSatisfy { $0 == " " || $0 == "\t" }
+        }
+        var first = min(buffer.lineIndex(containing: buffer.cursor), last)
+        let startsWhite = white(first)
+        while first > 0, white(first - 1) == startsWhite { first -= 1 }
+        var end = first - 1
+        while end < last, white(end + 1) { end += 1 }
+        var steps = inner && startsWhite ? count - 1 : count
+        while steps > 0 {
+            steps -= 1
+            if end >= last { return nil }
+            let nextIsWhite = white(end + 1)
+            if !inner || !nextIsWhite {
+                end += 1
+                while end < last, !white(end + 1) { end += 1 }
+            }
+            if steps == 0, startsWhite, !inner { break }
+            if !inner || nextIsWhite {
+                while end < last, white(end + 1) { end += 1 }
             }
         }
-        return (buffer.linesRange(from: startLine, through: endLine), .linewise)
+        if !inner, !startsWhite, !white(end) {
+            while first > 0, white(first - 1) { first -= 1 }
+        }
+        return TextObjectSpan(start: buffer.line(first).start, end: buffer.line(end).start, inclusive: false, linewise: true)
     }
 
-    private static func quotes(
-        _ buffer: TextBuffer,
-        quote: Character,
-        inner: Bool
-    ) -> (Range<Int>, RangeStyle)? {
-        let line = buffer.lineIndex(containing: buffer.cursor)
-        let content = buffer.lineContentRange(at: line)
-        guard !content.isEmpty else { return nil }
-        let opens = buffer.graphemes(in: content).filter { $0.character == quote }.map(\.span.lowerBound)
-        guard opens.count >= 2 else { return nil }
-        let cursor = buffer.cursor
-        var pair: (Int, Int)?
-        var idx = 0
-        while idx + 1 < opens.count {
-            let a = opens[idx]
-            let b = opens[idx + 1]
-            if cursor >= a && cursor <= b {
-                pair = (a, b)
-                break
+    /// `i"` / `a"`. One line. `a"` takes the blanks after the string, or before it.
+    private static func quotes(_ buffer: TextBuffer, quote: Character, inner: Bool) -> TextObjectSpan? {
+        let content = buffer.bufferLine(containing: buffer.cursor).content
+        let graphemes = buffer.graphemes(in: content)
+        guard let cursor = graphemes.firstIndex(where: { $0.span.contains(buffer.cursor) }) else { return nil }
+        /// Next quote that is not escaped with a backslash.
+        func next(from index: Int, escapes: Bool = true) -> Int? {
+            var i = index
+            while i < graphemes.count {
+                if escapes, graphemes[i].character == "\\" {
+                    i += 2
+                    continue
+                }
+                if graphemes[i].character == quote { return i }
+                i += 1
             }
-            idx += 2
+            return nil
         }
-        if pair == nil, let last = opens.last, cursor > last, opens.count >= 2 {
-            pair = (opens[opens.count - 2], last)
+        func previous(before index: Int) -> Int? {
+            var i = index - 1
+            while i >= 0 {
+                if graphemes[i].character == quote {
+                    var slashes = 0
+                    while i - slashes - 1 >= 0, graphemes[i - slashes - 1].character == "\\" { slashes += 1 }
+                    if slashes % 2 == 0 { return i }
+                }
+                i -= 1
+            }
+            return nil
         }
-        guard let (a, b) = pair, b > a else { return nil }
-        let afterOpen = buffer.nextGrapheme(after: a)
-        let afterClose = buffer.nextGrapheme(after: b)
+        var open: Int
+        var close: Int
+        if graphemes[cursor].character == quote {
+            // Pair quotes from the line start to learn whether this one opens or closes.
+            var from = 0
+            while true {
+                guard let a = next(from: from, escapes: false), a <= cursor, let b = next(from: a + 1) else { return nil }
+                if cursor <= b {
+                    (open, close) = (a, b)
+                    break
+                }
+                from = b + 1
+            }
+        } else {
+            guard let a = previous(before: cursor) ?? next(from: cursor, escapes: false),
+                  let b = next(from: a + 1) else { return nil }
+            (open, close) = (a, b)
+        }
         if inner {
-            return (afterOpen..<b, .characterwise)
+            return TextObjectSpan(start: graphemes[open].span.upperBound, end: graphemes[close].span.lowerBound, inclusive: false)
         }
-        return (a..<afterClose, .characterwise)
+        func white(_ index: Int) -> Bool {
+            graphemes.indices.contains(index) && (graphemes[index].character == " " || graphemes[index].character == "\t")
+        }
+        if white(close + 1) {
+            while white(close + 1) { close += 1 }
+        } else {
+            while white(open - 1) { open -= 1 }
+        }
+        return TextObjectSpan(start: graphemes[open].span.lowerBound, end: graphemes[close].span.lowerBound, inclusive: true)
     }
 
     private static func brackets(
@@ -254,7 +296,7 @@ enum TextObjectResolver {
         open: Character,
         close: Character,
         inner: Bool
-    ) -> (Range<Int>, RangeStyle)? {
+    ) -> TextObjectSpan? {
         if buffer.isEmpty { return nil }
         let cursor = buffer.clampedCursor(min(buffer.cursor, buffer.graphemeStart(before: buffer.count)), normalMode: false)
         var depth = 0
@@ -295,8 +337,33 @@ enum TextObjectResolver {
         }
         guard let closeAt = end else { return nil }
         if inner {
-            return (buffer.nextGrapheme(after: openAt)..<closeAt, .characterwise)
+            // A line break right inside a bracket is not part of the text.
+            var start = TextStepper(buffer, at: openAt)
+            start.forwardSkippingLineEnd()
+            var end = TextStepper(buffer, at: closeAt)
+            let closesLine = end.isAtLineStart
+            end.backwardSkippingLineEnd()
+            if open == "{" {
+                while !end.isAtLineStart, isIndentation(buffer, through: end.position) { _ = end.backward() }
+                if end.isAtLineStart, isIndentation(buffer, through: end.position), end.position > openAt {
+                    return TextObjectSpan(start: start.position, end: end.position, inclusive: false)
+                }
+            }
+            if closesLine {
+                end.forwardSkippingLineEnd()
+                return TextObjectSpan(start: start.position, end: max(start.position, end.position), inclusive: false)
+            }
+            if start.position <= end.position {
+                return TextObjectSpan(start: start.position, end: end.position, inclusive: true)
+            }
+            return TextObjectSpan(start: start.position, end: start.position, inclusive: false)
         }
-        return (openAt..<buffer.nextGrapheme(after: closeAt), .characterwise)
+        return TextObjectSpan(start: openAt, end: closeAt, inclusive: true)
+    }
+
+    private static func isIndentation(_ buffer: TextBuffer, through offset: Int) -> Bool {
+        let start = buffer.bufferLine(containing: offset).start
+        let end = min(buffer.count, buffer.nextGrapheme(after: offset))
+        return buffer.substring(start..<end).allSatisfy { $0 == " " || $0 == "\t" }
     }
 }

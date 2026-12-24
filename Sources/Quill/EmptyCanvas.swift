@@ -36,76 +36,42 @@ final class EmptyCanvasView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 8, bounds.height > 8, let theme else { return }
-        let titleFont = NSFont.systemFont(ofSize: max(18, theme.bodyFont.pointSize * 1.18), weight: .medium)
-        let subtitleFont = theme.bodyFont
-        let keyFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
-        let actionFont = NSFont.systemFont(ofSize: 11, weight: .regular)
-        let titleColor = theme.dimColor
-        let bodyColor = theme.dimColor.withAlphaComponent(0.92)
-        let keyColor = theme.accentColor.withAlphaComponent(0.88)
-
-        var y: CGFloat = 8
-        let rule = NSRect(x: 0, y: y + 4, width: 28, height: 1)
-        theme.accentColor.withAlphaComponent(0.55).setFill()
-        NSBezierPath(roundedRect: rule, xRadius: 0.5, yRadius: 0.5).fill()
-        y += 16
-
-        let heading = untitled ? "Quill" : title
-        drawLine(heading, font: titleFont, color: titleColor, y: &y, kern: 0.6)
-        y += 6
-        let subtitle = untitled ? "a quiet place to write" : "empty file"
-        drawLine(subtitle, font: subtitleFont, color: bodyColor, y: &y, kern: 0.2)
-        y += 18
-
+        let size = theme.bodyFont.pointSize
+        var y: CGFloat = 0
+        y += drawText(
+            untitled ? "Quill" : title,
+            at: NSPoint(x: 0, y: y),
+            font: .systemFont(ofSize: size * 1.38, weight: .semibold),
+            color: theme.textColor.withAlphaComponent(0.72)
+        )
+        y += size * 0.9
+        let keyFont = NSFont.monospacedSystemFont(ofSize: size * 0.8125, weight: .regular)
+        let actionFont = NSFont.systemFont(ofSize: size * 0.875)
         for hint in hints {
-            let rowY = y
-            let keyAttrs: [NSAttributedString.Key: Any] = [
-                .font: keyFont,
-                .foregroundColor: keyColor,
-                .kern: 0.4,
-            ]
-            let actionAttrs: [NSAttributedString.Key: Any] = [
-                .font: actionFont,
-                .foregroundColor: bodyColor,
-            ]
-            (hint.key as NSString).draw(
-                with: NSRect(x: 0, y: rowY, width: 108, height: 16),
-                options: [.usesLineFragmentOrigin],
-                attributes: keyAttrs
-            )
-            (hint.action as NSString).draw(
-                with: NSRect(x: 112, y: rowY, width: max(1, bounds.width - 112), height: 16),
-                options: [.usesLineFragmentOrigin],
-                attributes: actionAttrs
-            )
-            y += 18
+            drawText(hint.action, at: NSPoint(x: 0, y: y), font: actionFont, color: theme.dimColor)
+            drawText(hint.key, at: NSPoint(x: size * 8.5, y: y), font: keyFont, color: theme.accentColor)
+            y += size * 1.6
         }
     }
 
-    private func drawLine(_ text: String, font: NSFont, color: NSColor, y: inout CGFloat, kern: CGFloat) {
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: color,
-            .kern: kern,
-        ]
-        let size = (text as NSString).size(withAttributes: attrs)
-        (text as NSString).draw(
-            with: NSRect(x: 0, y: y, width: max(size.width, bounds.width), height: size.height + 2),
-            options: [.usesLineFragmentOrigin],
-            attributes: attrs
+    @discardableResult
+    private func drawText(_ text: String, at point: NSPoint, font: NSFont, color: NSColor) -> CGFloat {
+        let line = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+        let height = line.size().height
+        line.draw(
+            with: NSRect(x: point.x, y: point.y, width: max(1, bounds.width - point.x), height: height),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
         )
-        y += size.height + 2
+        return height
     }
 
     private var hints: [(key: String, action: String)] {
         let leaderKey = Self.displayLeader(leader)
         return [
-            ("i", "start writing"),
-            ("\(leaderKey) sf", "find file"),
-            ("\(leaderKey) sg", "live grep"),
-            ("-", "browse folder"),
-            (":e", "open path"),
-            ("⌘K", "commands"),
+            ("i", "Start writing"),
+            ("\(leaderKey) s f", "Find a file"),
+            ("-", "Browse folder"),
+            ("⌘K", "All commands"),
         ]
     }
 

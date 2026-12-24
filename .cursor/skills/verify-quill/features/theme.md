@@ -4,7 +4,7 @@ The editor can follow the macOS appearance or stay light or dark. `:theme` toggl
 
 ## Sub-features
 
-- `theme-dark` draws a darker background than the light scheme. Light is warm ivory, not white; dark is warm obsidian with cream text. One copper/bronze accent is shared by the caret, links, lists, and the mode pill.
+- `theme-dark` draws a darker background than the light scheme. Light is warm ivory, not white; dark is warm obsidian with cream text. One copper/bronze accent is shared by the caret, links, lists, and the active mode.
 - `type-scale` uses a 1.45 body line height. Wrapped rows of a paragraph stay tight; blank-line paragraphs and headings use paragraph spacing for the gap. List items add more paragraph spacing than that wrap. Code fences and tables keep the tight leading with no extra item gap.
 - `theme-command` accepts `:theme dark`. `:theme` with no argument toggles. An unknown name is rejected.
 - `theme-leader` maps `<leader>tt` to the toggle. A lone `<leader>t` is only a prefix.

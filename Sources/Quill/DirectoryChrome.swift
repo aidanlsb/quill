@@ -275,7 +275,8 @@ extension VimTextView {
         let index = clampUTF16(selectedRange().location)
         guard let row = directoryLineRect(at: index), row.intersects(rect) else { return }
         theme.directoryHighlightColor.setFill()
-        row.fill()
+        let band = NSRect(x: 14, y: row.minY, width: max(1, bounds.width - 28), height: row.height)
+        NSBezierPath(roundedRect: band, xRadius: 6, yRadius: 6).fill()
     }
 
     func drawDirectoryDecorations(in rect: NSRect) {
@@ -302,10 +303,10 @@ extension VimTextView {
             guard let box = directoryLineBox(at: utf16), box.row.intersects(rect) else { continue }
             guard let symbol = line.symbolName else { continue }
             let color = DirectoryStyler.foreground(line, theme: theme)
-            drawDirectorySymbol(symbol, color: color, row: box.row)
+            drawDirectorySymbol(symbol, color: color, midY: box.glyph.midY)
             if let label = DirectoryStyleBuilder.label(for: line.mark) {
-                drawDirectoryMarkBar(DirectoryStyler.markColor(line.mark, theme: theme), row: box.row)
-                drawDirectoryLabel(label, color: DirectoryStyler.markColor(line.mark, theme: theme), after: box.text, row: box.row)
+                drawDirectoryMarkBar(DirectoryStyler.markColor(line.mark, theme: theme), row: box.glyph)
+                drawDirectoryLabel(label, color: DirectoryStyler.markColor(line.mark, theme: theme), after: box.text, baseline: box.glyph)
             }
         }
         let rowHeight = QuillMetrics.directoryRowHeight(for: theme.directoryFont)
@@ -324,23 +325,23 @@ extension VimTextView {
             let row = NSRect(x: 0, y: anchorY + CGFloat(index) * rowHeight, width: bounds.width, height: rowHeight)
             guard row.intersects(rect) else { continue }
             let color = theme.dimColor
-            drawDirectorySymbol(ghost.symbolName, color: color, row: row)
-            drawDirectoryMarkBar(theme.directoryDeletedColor, row: row)
+            drawDirectorySymbol(ghost.symbolName, color: color, midY: row.midY)
+            drawDirectoryMarkBar(theme.directoryDeletedColor, row: row.insetBy(dx: 0, dy: 3))
             let struck: [NSAttributedString.Key: Any] = [
                 .font: theme.directoryFont,
                 .foregroundColor: color,
                 .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                 .strikethroughColor: color,
             ]
-            let nameWidth = (ghost.name as NSString).size(withAttributes: struck).width
+            let nameSize = (ghost.name as NSString).size(withAttributes: struck)
             let name = NSRect(
                 x: textContainerInset.width,
-                y: row.minY,
-                width: max(nameWidth, 1),
-                height: row.height
+                y: row.midY - nameSize.height / 2,
+                width: max(nameSize.width, 1),
+                height: nameSize.height
             )
             (ghost.name as NSString).draw(with: name, options: [.usesLineFragmentOrigin], attributes: struck)
-            drawDirectoryLabel("delete", color: theme.directoryDeletedColor, after: name, row: row)
+            drawDirectoryLabel("delete", color: theme.directoryDeletedColor, after: name, baseline: name)
         }
     }
 
@@ -385,7 +386,7 @@ extension VimTextView {
     private func drawDirectoryEmptyHint(below header: NSRect) {
         let rect = NSRect(
             x: QuillMetrics.directoryIconLeading,
-            y: header.maxY + 6,
+            y: QuillMetrics.directoryHeaderHeight + QuillMetrics.directoryHeaderGap,
             width: max(1, bounds.width - QuillMetrics.directoryIconLeading - 16),
             height: 18
         )
@@ -400,7 +401,7 @@ extension VimTextView {
         guard !header.isEmpty else { return }
         let rect = NSRect(
             x: QuillMetrics.directoryIconLeading,
-            y: 4,
+            y: QuillMetrics.directoryHeaderHeight - 22,
             width: max(1, bounds.width - QuillMetrics.directoryIconLeading - 16),
             height: QuillMetrics.directoryHeaderHeight
         )
@@ -415,20 +416,23 @@ extension VimTextView {
         )
     }
 
-    private func drawDirectorySymbol(_ name: String, color: NSColor, row: NSRect) {
+    private func drawDirectorySymbol(_ name: String, color: NSColor, midY: CGFloat) {
         let size = QuillMetrics.directoryIconSize
-        let rect = NSRect(
-            x: QuillMetrics.directoryIconLeading,
-            y: row.midY - size / 2,
-            width: size,
-            height: size
-        )
-        let base = NSImage.SymbolConfiguration(pointSize: size - 1, weight: .regular)
+        let left = QuillMetrics.directoryIconLeading
+        let base = NSImage.SymbolConfiguration(pointSize: size - 2, weight: .regular)
         let tinted = base.applying(NSImage.SymbolConfiguration(paletteColors: [color]))
         if let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(tinted) {
-            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.92, respectFlipped: true, hints: nil)
+            // Each symbol keeps its own proportions, centered in one icon column.
+            let rect = NSRect(
+                x: left + (size - image.size.width) / 2,
+                y: midY - image.size.height / 2,
+                width: image.size.width,
+                height: image.size.height
+            )
+            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.85, respectFlipped: true, hints: nil)
             return
         }
+        let rect = NSRect(x: left, y: midY - size / 2, width: size, height: size)
         let glyph = name == "folder" ? "/" : "·"
         (glyph as NSString).draw(with: rect, options: [.usesLineFragmentOrigin], attributes: [
             .font: theme.directoryFont,
@@ -437,12 +441,12 @@ extension VimTextView {
     }
 
     private func drawDirectoryMarkBar(_ color: NSColor, row: NSRect) {
-        let bar = NSRect(x: 6, y: row.minY + 3, width: 2, height: max(1, row.height - 6))
+        let bar = NSRect(x: 6, y: row.minY, width: 3, height: max(1, row.height))
         color.setFill()
         NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
     }
 
-    private func drawDirectoryLabel(_ label: String, color: NSColor, after text: NSRect, row: NSRect) {
+    private func drawDirectoryLabel(_ label: String, color: NSColor, after text: NSRect, baseline: NSRect) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: theme.directoryHeaderFont,
             .foregroundColor: color,
@@ -452,34 +456,18 @@ extension VimTextView {
         if originX + size.width > bounds.width - 8 {
             originX = bounds.width - 8 - size.width
         }
-        let rect = NSRect(x: max(8, originX), y: row.minY, width: size.width + 2, height: row.height)
+        let rect = NSRect(x: max(8, originX), y: baseline.midY - size.height / 2, width: size.width + 2, height: size.height)
         (label as NSString).draw(with: rect, options: [.usesLineFragmentOrigin], attributes: attrs)
     }
 
     private func directoryLineRect(at utf16: Int) -> NSRect? {
-        directoryLineBox(at: utf16)?.row
+        // Centered on the letters. The laid-out row keeps its spare height above them.
+        directoryLineBox(at: utf16).map { box in
+            box.row.offsetBy(dx: 0, dy: box.glyph.midY - box.row.midY)
+        }
     }
 
-    private func directoryLineBox(at utf16: Int) -> (row: NSRect, text: NSRect)? {
-        guard let lm = textLayoutManager else { return nil }
-        let doc = lm.documentRange.location
-        let index = min(max(0, utf16), (string as NSString).length)
-        guard let location = lm.location(doc, offsetBy: index),
-              let fragment = lm.textLayoutFragment(for: location) else { return nil }
-        let fragmentStart = lm.offset(from: doc, to: fragment.rangeInElement.location)
-        let local = index - fragmentStart
-        guard let line = fragment.textLineFragments.first(where: { line in
-            let span = line.characterRange
-            return local >= span.location && local < span.location + max(span.length, 1)
-        }) ?? fragment.textLineFragments.last else { return nil }
-        let container = textContainerOrigin
-        let fragmentFrame = fragment.layoutFragmentFrame
-        var text = line.typographicBounds
-        text.origin.x += container.x + fragmentFrame.minX
-        text.origin.y += container.y + fragmentFrame.minY
-        var row = text
-        row.origin.x = 0
-        row.size.width = bounds.width
-        return (row, text)
+    private func directoryLineBox(at utf16: Int) -> (row: NSRect, text: NSRect, glyph: NSRect)? {
+        inkBox(at: utf16)
     }
 }

@@ -26,6 +26,9 @@ final class CaretChrome: NSView {
     var glyph: String?
     var glyphFont: NSFont?
     var glyphColor: NSColor?
+    /// Distance from the cell top to the baseline. The cell is as tall as the
+    /// tallest font on the row, so a smaller glyph sits on the baseline, not the top.
+    var glyphBaseline: CGFloat?
 
     private var blinkTask: Task<Void, Never>?
     private var blinkGeneration = 0
@@ -86,7 +89,9 @@ final class CaretChrome: NSView {
                 .font: glyphFont,
                 .foregroundColor: glyphColor,
             ]
-            (glyph as NSString).draw(with: bounds, options: [.usesLineFragmentOrigin], attributes: attributes)
+            let top = max(0, (glyphBaseline ?? glyphFont.ascender) - glyphFont.ascender)
+            let rect = NSRect(x: 0, y: top, width: bounds.width + 4, height: bounds.height - top)
+            (glyph as NSString).draw(with: rect, options: [.usesLineFragmentOrigin], attributes: attributes)
         }
     }
 }

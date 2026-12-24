@@ -100,17 +100,22 @@ public struct ScreenModel {
     /// Insert mode may stand after a line's last character and on the empty
     /// line that follows a final newline. Normal mode may not.
     public var insert: Bool
+    /// A selection may include a line's break, so its caret may stand after the
+    /// last character. Unlike insert mode it cannot leave the last line.
+    public var visual: Bool
 
     public init(
         buffer: TextBuffer,
         layout: any ScreenLayout,
         tabWidth: Int = DisplayWidth.defaultTabWidth,
-        insert: Bool = false
+        insert: Bool = false,
+        visual: Bool = false
     ) {
         self.buffer = buffer
         self.layout = layout
         self.tabWidth = tabWidth
         self.insert = insert
+        self.visual = visual
     }
 
     /// The last buffer line a caret can reach.
@@ -164,7 +169,7 @@ public struct ScreenModel {
     public func offset(on row: ScreenLine, want: Curswant) -> Int {
         let cells = cells(of: row)
         guard let last = cells.last else { return row.range.lowerBound }
-        let pastEnd = insert && row.isLastRow ? row.range.upperBound : last.span.lowerBound
+        let pastEnd = (insert || visual) && row.isLastRow ? row.range.upperBound : last.span.lowerBound
         switch want {
         case .end:
             return pastEnd

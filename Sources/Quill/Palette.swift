@@ -2,7 +2,7 @@ import AppKit
 
 /// Warm editorial inks. Light is ivory paper and walnut ink; dark is obsidian
 /// with a cream letter. One copper accent carries the cursor, links, lists,
-/// and the mode pill in both schemes.
+/// and the active mode in both schemes.
 enum QuillPalette {
     struct Ink {
         var paper: NSColor
@@ -32,7 +32,7 @@ enum QuillPalette {
         syntax: NSColor(calibratedRed: 0.62, green: 0.56, blue: 0.49, alpha: 1),
         code: NSColor(calibratedRed: 0.38, green: 0.27, blue: 0.20, alpha: 1),
         link: NSColor(calibratedRed: 0.56, green: 0.33, blue: 0.22, alpha: 1),
-        dim: NSColor(calibratedRed: 0.62, green: 0.56, blue: 0.50, alpha: 1),
+        dim: NSColor(calibratedRed: 0.53, green: 0.47, blue: 0.41, alpha: 1),
         accent: NSColor(calibratedRed: 0.62, green: 0.34, blue: 0.22, alpha: 1),
         quote: NSColor(calibratedRed: 0.32, green: 0.26, blue: 0.21, alpha: 1),
         codeWash: NSColor(calibratedRed: 0.42, green: 0.30, blue: 0.20, alpha: 0.08),
@@ -50,7 +50,7 @@ enum QuillPalette {
         syntax: NSColor(calibratedRed: 0.48, green: 0.44, blue: 0.39, alpha: 1),
         code: NSColor(calibratedRed: 0.80, green: 0.70, blue: 0.58, alpha: 1),
         link: NSColor(calibratedRed: 0.84, green: 0.64, blue: 0.44, alpha: 1),
-        dim: NSColor(calibratedRed: 0.50, green: 0.46, blue: 0.41, alpha: 1),
+        dim: NSColor(calibratedRed: 0.57, green: 0.53, blue: 0.47, alpha: 1),
         accent: NSColor(calibratedRed: 0.85, green: 0.64, blue: 0.42, alpha: 1),
         quote: NSColor(calibratedRed: 0.84, green: 0.78, blue: 0.70, alpha: 1),
         codeWash: NSColor(calibratedRed: 1, green: 0.94, blue: 0.86, alpha: 0.07),

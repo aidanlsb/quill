@@ -1,11 +1,11 @@
 # Tables
 
-GitHub-flavored markdown tables stay plain text, so vim motions move over the real characters. A table block uses the monospaced face, dims the pipes and the alignment rule, emphasizes the header, and draws a faint background with a header rule and lighter row rules. Nothing draws past the column. A row wider than the column wraps, and a table that cannot line up within the column is shown as typed. `:TableFormat` pads the cells so the pipes line up in the source.
+GitHub-flavored markdown tables stay plain text, so vim motions move over the real characters. A table block uses the monospaced face, dims the pipes and the alignment rule, emphasizes the header, and sits on one rounded wash with a rule under the alignment row. Nothing draws past the column. A row wider than the column wraps, and a table that cannot line up within the column is shown as typed. `:TableFormat` pads the cells so the pipes line up in the source.
 
 ## Sub-features
 
 - `table-detect` finds a header, an alignment row (`:---`, `:---:`, `---:`), and body rows, and ignores a table inside a fence.
-- `table-style` paints pipes in the syntax color, the header in semibold mono, body cells in regular mono, a faint background, and underlines for the header rule and row separators.
+- `table-style` paints pipes in the syntax color, the header in semibold mono, body cells in regular mono, with no per-glyph background or underline. The wash and the header rule are drawn behind the block.
 - `table-align` keeps a right-aligned short cell padded toward its pipe, and sets a positive kern on that pipe when the source is ragged. Compact cells (`|a|b|`) get the same one-space gutters `:TableFormat` writes, so the text lines up, not only the pipes.
 - `table-wrap` wraps a row wider than the column onto more screen rows. Its ink stays inside the column.
 - `table-fit` pads a table only when its padded width fits the column. A wider table drops the padding and wraps as typed, because padding is extra advance on a single character, which a line cannot break inside. Resizing the window repaints the tables on screen with the new decision.
@@ -17,7 +17,7 @@ GitHub-flavored markdown tables stay plain text, so vim motions move over the re
 ## How to get to it (user POV)
 
 - Open a markdown file that contains a table, including the `| :--- | ---: |` alignment row.
-- The header is heavier than the body. Pipes and dashes are quieter than the cell text. Rows sit on a faint band.
+- The header is heavier than the body. Pipes and dashes are quieter than the cell text. The whole table sits on one faint wash, as wide as a code block.
 - Move with `h` and `l`. The cursor lands on the characters you typed, including the pipes.
 - Narrow the window until a wide table no longer fits. Its pipes stop lining up and its rows wrap. The window never scrolls sideways, and `$`, `l`, `j`, and `k` keep the cursor on screen. Widen the window and the table lines up again.
 - On a ragged table, type `:TableFormat` and press Enter. The pipes line up and the alignment row keeps its colons. A range (`:%TableFormat`) pads every table in that range. Leaving insert mode does not rewrite the table.
