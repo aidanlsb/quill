@@ -160,9 +160,10 @@ final class ListStyleTests: QuillAppTestCase {
                     accuracy: 0.01,
                     "list hang prose height"
                 )
+                // A text line carries no spacing; the blank line between blocks does.
                 XCTAssertEqual(
                     style?.paragraphSpacing ?? -1,
-                    theme.paragraphSpacing,
+                    0,
                     accuracy: 0.01,
                     "list hang prose spacing"
                 )
@@ -413,9 +414,10 @@ final class ListStyleTests: QuillAppTestCase {
                     accuracy: 0.01,
                     "list style prose height"
                 )
+                // A text line carries no spacing; the blank line between blocks does.
                 XCTAssertEqual(
                     style?.paragraphSpacing ?? -1,
-                    light.paragraphSpacing,
+                    0,
                     accuracy: 0.01,
                     "list style prose spacing"
                 )

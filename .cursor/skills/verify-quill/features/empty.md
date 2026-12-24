@@ -1,6 +1,6 @@
 # Empty canvas
 
-A new untitled window, and an empty named file, show a quiet overlay in the writing column: a short rule, a title, and compact keyboard hints. It is not part of the buffer. Finder, Dock, and `quill` with no args all land here; the app does not treat process cwd as a project. Pressing `i` hides the overlay and starts insert on that untitled buffer. Opening a file that has contents takes it down. A directory listing never shows it.
+A new untitled window, and an empty named file, show a quiet overlay in the writing column: a title and four keyboard hints. It is not part of the buffer. Finder, Dock, and `quill` with no args all land here; the app does not treat process cwd as a project. Pressing `i` hides the overlay and starts insert on that untitled buffer. Opening a file that has contents takes it down. A directory listing never shows it.
 
 ## Sub-features
 

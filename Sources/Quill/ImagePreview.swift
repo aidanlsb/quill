@@ -446,8 +446,10 @@ final class ImagePreviewController {
             restored = extra
         } else if let current, current.firstLineHeadIndent > 0.5 {
             restored = tv.theme.listItemSpacing
+        } else if engine.buffer.line(line).content.isEmpty {
+            restored = tv.theme.blankLineSpacing
         } else {
-            restored = tv.theme.paragraphSpacing
+            restored = 0
         }
         if let current, abs(current.paragraphSpacing - restored) < 0.5, abs(current.lineHeightMultiple - tv.theme.lineHeight) < 0.01 {
             return

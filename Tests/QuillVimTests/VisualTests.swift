@@ -4,7 +4,8 @@ import XCTest
 final class VisualTests: XCTestCase {
     func testVisualDelete() {
         XCTAssertVim("█hello world", keys: "vlld", "█lo world")
-        XCTAssertVim("█hello world", keys: "ve d", "█ world")
+        XCTAssertVim("█hello world", keys: "ved", "█ world")
+        XCTAssertVim("█hello world", keys: "ve d", "█world")
     }
 
     func testVisualLineDelete() {
@@ -14,7 +15,7 @@ final class VisualTests: XCTestCase {
 
     func testVisualYank() {
         let e = vim("█hello world", keys: "veyP")
-        XCTAssertEqual(e.text, "hellhelloo world")
+        XCTAssertEqual(e.text, "hellohello world")
     }
 
     func testVisualChange() {
@@ -27,7 +28,7 @@ final class VisualTests: XCTestCase {
     }
 
     func testVisualTilde() {
-        XCTAssertVim("█hello", keys: "ve~", "HELL█O")
+        XCTAssertVim("█hello", keys: "ve~", "█HELLO")
     }
 
     func testEscapeLeavesVisual() {

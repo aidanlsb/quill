@@ -53,7 +53,6 @@ extension MarkdownStyler {
     ) {
         storage.addAttribute(.font, value: theme.monoFont, range: content)
         storage.addAttribute(.foregroundColor, value: theme.textColor, range: content)
-        storage.addAttribute(.backgroundColor, value: theme.tableBackground, range: content)
         let para = theme.tableParagraphStyle().mutableCopy() as? NSMutableParagraphStyle ?? NSMutableParagraphStyle()
         if aligned, let first = row.cells.first, first.precedingPipe == nil, first.leadingPad > 0 {
             let indent = advance * CGFloat(first.leadingPad)
@@ -65,11 +64,6 @@ extension MarkdownStyler {
             value: para,
             range: paragraphRange(content, length: length, storage: storage)
         )
-        if row.role == .header || row.role == .body {
-            let rule = row.role == .header ? theme.tableHeaderRule : theme.tableRowRule
-            storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: content)
-            storage.addAttribute(.underlineColor, value: rule, range: content)
-        }
         for pipe in row.pipes {
             let range = nsRange(pipe, length: length)
             guard range.length > 0 else { continue }

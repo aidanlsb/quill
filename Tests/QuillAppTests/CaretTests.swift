@@ -112,4 +112,36 @@ final class CaretTests: QuillAppTestCase {
         let failures = Failures()
         Probe.checkCaretGlyphs(failures: failures)
     }
+
+    /// The caret keeps one height along a screen row. On a heading it used to
+    /// shrink to the body em box on the `#` markers and grow on the title, and
+    /// in prose it shrank on inline code.
+    @MainActor
+    func testCaretKeepsOneHeightAlongARow() {
+        let harness = EditorHarness(text: "# Heading title\n\nBody with `code` here\n")
+        defer { harness.close() }
+        let theme = harness.view.theme
+        let headingEm = theme.headingFonts[0].ascender - theme.headingFonts[0].descender
+        let bodyEm = theme.bodyFont.ascender - theme.bodyFont.descender
+        let hash = harness.caretRect()
+        harness.type("l")
+        let space = harness.caretRect()
+        harness.type("l")
+        let title = harness.caretRect()
+        for (label, rect) in [("hash", hash), ("space", space), ("title", title)] {
+            XCTAssertEqual(rect.height, headingEm, accuracy: 1, "row caret \(label) height \(rect.height)")
+            XCTAssertEqual(rect.minY, title.minY, accuracy: 0.5, "row caret \(label) top \(rect.minY)")
+        }
+        XCTAssertLessThan(hash.width, title.width, "row caret width still follows the glyph")
+        harness.type("i")
+        let beam = harness.caretRect()
+        XCTAssertEqual(beam.height, headingEm, accuracy: 1, "row caret beam on the heading row")
+        harness.type("<Esc>jj0")
+        let body = harness.caretRect()
+        harness.type("f`l")
+        let code = harness.caretRect()
+        XCTAssertEqual(body.height, bodyEm, accuracy: 1, "row caret body \(body.height)")
+        XCTAssertEqual(code.height, body.height, accuracy: 0.5, "row caret inline code \(code.height) body \(body.height)")
+        XCTAssertEqual(code.minY, body.minY, accuracy: 0.5, "row caret inline code top")
+    }
 }

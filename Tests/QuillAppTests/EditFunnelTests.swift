@@ -221,7 +221,9 @@ final class EditFunnelTests: XCTestCase {
         mount(view)
         let image = NSImage(size: view.bounds.size)
         image.lockFocus()
-        view.draw(view.bounds)
+        // Ink added after `super.draw` sits under TextKit's layers and is never
+        // seen, so the header, icons, and marks have to be background drawing.
+        view.drawBackground(in: view.bounds)
         image.unlockFocus()
         XCTAssertTrue(drewDecorations)
     }

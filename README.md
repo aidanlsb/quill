@@ -56,12 +56,12 @@ The `quill` script resolves `/Applications/Quill.app` (or a local `dist/Quill.ap
 
 ## Writing feel
 
-- Sans-serif body: the system font at 16pt (`fontSize` 10–32, `font` a family name; blank or missing uses the system font). Headings are system at 1.68 / 1.38 / 1.18 / 1.08 / 1.0 / 1.0, medium on H1 and H4–H6, semibold on H2/H3, with `#` markers in the body size. Code and frontmatter are SF Mono, optically a touch smaller than the body. Line height is 1.45; paragraphs and headings keep extra space around the block, and list items sit a little further apart than wrapped lines inside one item
+- Sans-serif body: the system font at 16pt (`fontSize` 10–32, `font` a family name; blank or missing uses the system font). Headings are system at 1.68 / 1.38 / 1.18 / 1.08 / 1.0 / 1.0, medium on H1 and H4–H6, semibold on H2/H3, with `#` markers in the body size. Code and frontmatter are SF Mono, optically a touch smaller than the body. Line height is 1.45. A hard line break sits exactly one wrapped row below the line above; the blank line between paragraphs carries the paragraph gap. Headings keep extra space around the block, list items sit a little further apart than wrapped lines inside one item, and a fenced code block sits on one rounded wash
 - Centered ~70-character column (`columnWidth`), with at least 128pt between the text and the window edge
-- Live markdown styling in the buffer (headings, emphasis, strikethrough, inline code, lists, checkboxes, blockquotes, thematic breaks, GFM tables, `[links](url)`, `[[wikilinks]]`, dimmed syntax) without rewriting the file. List items sit in a gutter with a heavier accent marker, hanging wraps, and more space between items than wrapped lines inside one item; completed tasks recede. Tables use a monospaced face, a quiet alignment rule, and an emphasized header. Wide rows wrap within the column, and a table too wide to line up is shown as typed. `:TableFormat` pads cells so the pipes line up
+- Live markdown styling in the buffer (headings, emphasis, strikethrough, inline code, lists, checkboxes, blockquotes, thematic breaks, GFM tables, `[links](url)`, `[[wikilinks]]`, dimmed syntax) without rewriting the file. List items sit in a gutter with a heavier accent marker, hanging wraps, and more space between items than wrapped lines inside one item; completed tasks recede. Tables use a monospaced face, a quiet alignment rule, and an emphasized header, on one rounded wash like a code block. Wide rows wrap within the column, and a table too wide to line up is shown as typed. `:TableFormat` pads cells so the pipes line up
 - `![alt](path)` draws a preview under that line, fitted to the column. The source stays editable text: paths are relative to the file, absolute, or `~`, and `http`/`https` loads in the background. Set `images = false` to turn it off, or toggle it from the command palette
-- Light is warm ivory paper and walnut ink; dark is obsidian with cream letters. One copper/bronze accent carries the caret, links, lists, and the mode pill
-- An empty untitled window (and an empty named file) shows a quiet column of hints. Press `i` to write. `-`, find-file, and grep use the last folder you opened, or home — never `/`, and never the process cwd
+- Light is warm ivory paper and walnut ink; dark is obsidian with cream letters. One copper/bronze accent carries the caret, links, lists, and the active mode
+- An empty untitled window (and an empty named file) shows its name and four keys to start from. Press `i` to write. `-`, find-file, and grep use the last folder you opened, or home — never `/`, and never the process cwd
 - Focus mode: **⌃⌘F** (hides the status bar, larger margins)
 - `[[` completion from filenames in the opened folder
 
@@ -73,13 +73,17 @@ Own engine: parse **count → operator → motion or text object**. Motions retu
 
 **Modes:** normal, insert, visual, visual-line.
 
-**Motions:** `h j k l` (`j`/`k` follow screen rows and keep the screen column; `gj`/`gk` are buffer lines), `w b e W B E`, `0 ^ $` (`0`/`$` are the screen row; `g0`/`g$` are the buffer line), `gg G`, `f t F T ; ,`, `{ }`, `( )`, `/ ? n N`.
+**Motions:** `h j k l` (`j`/`k` follow screen rows and keep the screen column; `gj`/`gk` do the same), `+ -` and `_` (buffer lines), Space and Backspace (cross line ends), `w b e W B E ge gE`, `0 ^ $` (`0`/`$` are the screen row; `g0`/`g$` are the buffer line), `g_`, `gg G`, `%`, `f t F T ; ,`, `{ }`, `( )`, `/ ? n N`.
 
-**Operators:** `d c y > <` with counts and any motion. `cw` behaves like `ce`. Inclusive/exclusive and linewise/charwise are implemented, including the exclusive-motion-at-column-0 exception.
+**Operators:** `d c y > <` and `gu gU g~` with counts and any motion. `cw` behaves like `ce`. Inclusive/exclusive and linewise/charwise are implemented, including the rules that keep `dw` on its line and turn `d}` linewise when it covers whole lines. Behavior at line breaks is checked against Neovim.
 
 **Text objects:** `iw aw`, `is as`, `ip ap`, quotes `i"/a"` `i'/a'` `` i`/a` ``, brackets `i(/a(` `ib`, `i[/a[`, `i{/a{` `iB`, `i</a<`.
 
-**Commands:** `x r s o O A I a i p P u Ctrl-r J ~ dd cc yy D C Y .`
+**Commands:** `x X r s S o O A I a i p P u Ctrl-r J gJ ~ dd cc yy D C Y .` In visual mode: `d x c s y p r J u U ~ > < o`. In insert mode, Ctrl-w and Ctrl-u delete the word or the line before the caret.
+
+**Lists:** in insert mode, Enter after a list or quote marker starts the next item (`- `, `2. `, `- [ ] `, `> `), and Enter on an empty item ends the list. `o` and `O` continue the list too. Elsewhere Enter, `o`, and `O` keep the line's indentation.
+
+**Caret:** the block is the width of the glyph under it and the height of the tallest font on its screen row, so it does not resize as it crosses `#` markers, bold, or inline code.
 
 **Registers:** unnamed, plus `"+` / `"*` for the system clipboard.
 
@@ -128,7 +132,7 @@ Default leader is **Space**. Configurable in `~/.config/quill/config.toml`.
 
 **⌘K** opens the command palette: the same native picker, listing every command (open, save, find files, live grep, the directory buffer, focus mode, light/dark/system theme, LSP, config, and the rest). Each row’s shortcut sits on the right. Recently used commands stay at the top. It opens from normal or insert mode; Escape puts the previous mode and cursor back, and Return runs the selected command. File → Command Palette uses the same list as the menus and the leader and ex bindings.
 
-The picker is a native floating panel with a preview.
+The picker is a native panel that floats over the page, with a preview under the list.
 
 **Picker insert mode** (opens here): type to filter, **Ctrl-n / Ctrl-p** or arrows move, Enter opens, **Esc** → picker normal.
 

@@ -17,24 +17,27 @@ enum QuillMetrics {
     /// Mono optically matched to SF Pro's x-height at body size.
     static let monoScale: CGFloat = 0.88
     /// Directory listings use a smaller monospaced face than the writing body.
-    static let directoryFontScale: CGFloat = 0.75
-    static let directoryLineHeight: CGFloat = 1.28
+    static let directoryFontScale: CGFloat = 0.8125
+    static let directoryLineHeight: CGFloat = 1.55
     static let statusBarHeight: CGFloat = 32
-    static let modePillHeight: CGFloat = 20
+    /// Corner radius of anything that floats over the page.
+    static let panelRadius: CGFloat = 10
     /// Left and right padding for the listing. The icon sits inside the left padding.
-    static let directoryHorizontalInset: CGFloat = 44
-    static let directoryHeaderHeight: CGFloat = 22
+    static let directoryHorizontalInset: CGFloat = 52
+    /// Includes the title bar, so the path starts below the window buttons.
+    static let directoryHeaderHeight: CGFloat = 62
     static let directoryHeaderGap: CGFloat = 10
-    static let directoryIconSize: CGFloat = 12
-    static let directoryIconLeading: CGFloat = 16
+    static let directoryIconSize: CGFloat = 14
+    static let directoryIconLeading: CGFloat = 28
     /// Minimum space between the text and the window edge. The column stays centered inside it.
     static let sideGutter: CGFloat = 128
     static let verticalInset: CGFloat = 128
     static let focusVerticalInset: CGFloat = 192
     /// Extra first-line inset for list items, in ems of the body size.
     static let listIndentEm: CGFloat = 1.25
-    /// Space after a body paragraph, in ems of the body size. Blank lines still
-    /// separate paragraphs; this keeps that gap after line height tightened.
+    /// Paragraph rhythm, in ems of the body size. Text lines carry no spacing,
+    /// so a hard line break sits exactly one wrapped row below the line above.
+    /// The blank line between paragraphs carries twice this instead.
     static let paragraphSpacingEm: CGFloat = 0.22
     /// Space after each list item, in ems of the body size. Larger than the
     /// wrap leading inside one item so bullets read as distinct items.
@@ -106,7 +109,6 @@ struct QuillTheme {
     var directoryDeletedColor: NSColor
     var tableBackground: NSColor
     var tableHeaderRule: NSColor
-    var tableRowRule: NSColor
     var listMarkerColor: NSColor
     var listMarkerFont: NSFont
     var accentColor: NSColor
@@ -120,6 +122,9 @@ struct QuillTheme {
 
     var listIndent: CGFloat { bodyFont.pointSize * QuillMetrics.listIndentEm }
     var paragraphSpacing: CGFloat { bodyFont.pointSize * QuillMetrics.paragraphSpacingEm }
+    /// Extra space on an empty line. Paragraphs are separated by the blank line,
+    /// not by spacing on every text line, so soft wraps and hard breaks match.
+    var blankLineSpacing: CGFloat { paragraphSpacing * 2 }
     var listItemSpacing: CGFloat { bodyFont.pointSize * QuillMetrics.listItemSpacingEm }
 
     /// Shared paragraph style. `lineHeightMultiple` is the wrap rhythm;
@@ -158,7 +163,7 @@ struct QuillTheme {
         let ink = QuillPalette.ink(dark: dark)
         let directorySize = QuillMetrics.directoryFontSize(body: size)
         let directoryFont = QuillMetrics.monoFont(ofSize: directorySize)
-        let directoryHeaderFont = QuillMetrics.monoFont(ofSize: max(10, directorySize - 1))
+        let directoryHeaderFont = NSFont.systemFont(ofSize: max(10, directorySize - 1))
         StartupProbe.end("fontsMs", fontsBegan)
         let glyphBegan = StartupProbe.begin("glyphMs")
         let sample = "abcdefghijklmnopqrstuvwxyz" as NSString
@@ -187,7 +192,6 @@ struct QuillTheme {
             directoryDeletedColor: ink.deleted,
             tableBackground: ink.accent.withAlphaComponent(dark ? 0.08 : 0.05),
             tableHeaderRule: ink.accent.withAlphaComponent(dark ? 0.42 : 0.32),
-            tableRowRule: ink.accent.withAlphaComponent(dark ? 0.16 : 0.12),
             listMarkerColor: ink.accent,
             listMarkerFont: Self.makeListMarkerFont(from: body),
             accentColor: ink.accent,
@@ -239,8 +243,28 @@ struct QuillTheme {
         [
             .font: bodyFont,
             .foregroundColor: textColor,
-            .paragraphStyle: paragraphStyle(spacing: paragraphSpacing),
+            .paragraphStyle: paragraphStyle(),
         ]
+    }
+
+    /// An empty line between blocks.
+    var blankLineAttributes: [NSAttributedString.Key: Any] {
+        [
+            .font: bodyFont,
+            .foregroundColor: textColor,
+            .paragraphStyle: paragraphStyle(spacing: blankLineSpacing),
+        ]
+    }
+
+    /// True for the paragraph style the body pass writes, on a text or blank
+    /// line, before a block token (heading, list, quote, fence) overrides it.
+    func isBodyParagraphStyle(_ style: NSParagraphStyle?) -> Bool {
+        guard let style else { return true }
+        return style.firstLineHeadIndent < 0.5
+            && style.headIndent < 0.5
+            && style.paragraphSpacingBefore < 0.5
+            && abs(style.lineHeightMultiple - lineHeight) < 0.01
+            && (style.paragraphSpacing < 0.5 || abs(style.paragraphSpacing - blankLineSpacing) < 0.5)
     }
 
     /// Breathing room that makes the outline scan: more space above than below,
@@ -249,13 +273,13 @@ struct QuillTheme {
         let size = bodyFont.pointSize
         switch min(max(1, level), 6) {
         case 1:
-            return paragraphStyle(spacing: size * 0.42, spacingBefore: size * 0.28)
+            return paragraphStyle(spacing: size * 0.16, spacingBefore: size * 0.28)
         case 2:
-            return paragraphStyle(spacing: size * 0.30, spacingBefore: size * 0.82)
+            return paragraphStyle(spacing: size * 0.14, spacingBefore: size * 0.62)
         case 3:
-            return paragraphStyle(spacing: size * 0.22, spacingBefore: size * 0.62)
+            return paragraphStyle(spacing: size * 0.14, spacingBefore: size * 0.46)
         default:
-            return paragraphStyle(spacing: size * 0.16, spacingBefore: size * 0.42)
+            return paragraphStyle(spacing: size * 0.14, spacingBefore: size * 0.36)
         }
     }
 
@@ -327,6 +351,7 @@ enum MarkdownStyler {
         storage.beginEditing()
         if limit.length > 0 {
             storage.setAttributes(theme.bodyAttributes, range: limit)
+            applyBlankLineSpacing(storage, ns: ns, theme: theme, limit: limit)
         }
         let focusRange: Range<Int>
         if let focusParagraph {
@@ -362,6 +387,22 @@ enum MarkdownStyler {
             storage.addAttribute(.underlineColor, value: color, range: marked)
         }
         storage.endEditing()
+    }
+
+    /// Empty lines carry the paragraph gap. Block tokens applied afterwards
+    /// (fences, frontmatter) put their own spacing back.
+    private static func applyBlankLineSpacing(_ storage: NSTextStorage, ns: NSString, theme: QuillTheme, limit: NSRange) {
+        let end = NSMaxRange(limit)
+        var index = limit.location
+        while index < end {
+            let line = ns.lineRange(for: NSRange(location: index, length: 0))
+            guard line.length > 0 else { break }
+            let first = ns.character(at: line.location)
+            if first == 0x0A || first == 0x0D {
+                storage.addAttributes(theme.blankLineAttributes, range: NSRange(location: line.location, length: 1))
+            }
+            index = NSMaxRange(line)
+        }
     }
 
     /// A caller that already parsed the visible tables passes them in.
@@ -445,7 +486,10 @@ enum MarkdownStyler {
         case .code:
             storage.addAttribute(.font, value: theme.monoFont, range: range)
             storage.addAttribute(.foregroundColor, value: theme.codeColor, range: range)
-            storage.addAttribute(.backgroundColor, value: theme.codeBackground, range: range)
+            if token != .fence {
+                // Fenced blocks get one wash behind the whole block (BlockDecorations).
+                storage.addAttribute(.backgroundColor, value: theme.codeBackground, range: range)
+            }
         case .link:
             storage.addAttribute(.foregroundColor, value: theme.linkColor, range: range)
             if token == .link {

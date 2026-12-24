@@ -254,6 +254,19 @@ public struct TextBuffer: Equatable {
         return range.lowerBound
     }
 
+    /// Where `^`, `dd`, `>>`, and `G` leave the caret: the first non-blank, or the
+    /// last character of a line that is all blanks.
+    public func firstNonBlankCaret(onLine line: Int) -> Int {
+        let content = lineContentRange(at: line)
+        var i = content.lowerBound
+        while i < content.upperBound {
+            let ch = character(at: i)
+            if ch != " " && ch != "\t" { return i }
+            i += 1
+        }
+        return lastCharacterOffset(onLine: line)
+    }
+
     public func isBlankLine(_ line: Int) -> Bool {
         lineContentRange(at: line).isEmpty
     }

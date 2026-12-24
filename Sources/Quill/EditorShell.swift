@@ -134,16 +134,16 @@ final class EditorShell: NSViewController, VimTextViewDelegate {
 
     private func updateStatus() {
         let directory = model.document.isDirectory
-        let leading = directory ? QuillMetrics.directoryIconLeading : QuillMetrics.sideGutter
+        // The leader keys that opened a picker are stale once it is up.
+        let message = if case .picker = model.prompt { "" } else { model.message }
         statusBar.apply(
             theme: model.theme,
             directory: directory,
             mode: model.status,
             title: model.document.title,
             modified: model.document.modified,
-            message: model.message,
-            position: model.cursorLabel,
-            leading: leading
+            message: message,
+            position: model.cursorLabel
         )
         view.window?.title = model.document.title
     }
@@ -257,18 +257,24 @@ final class EditorShell: NSViewController, VimTextViewDelegate {
         if let picker = pickerHost?.view, picker.frame != scrollFrame {
             picker.frame = scrollFrame
         }
+        statusBar.margin = model.document.isDirectory
+            ? QuillMetrics.directoryIconLeading
+            : QuillMetrics.columnSpan(width: scroll.contentSize.width, column: textView.columnWidth).inset
         if let completion = completionHost?.view {
-            let leading = model.document.isDirectory ? QuillMetrics.directoryIconLeading : QuillMetrics.sideGutter
-            let width = min(420, max(180, scrollFrame.width - leading - 24))
-            let rows = CGFloat(max(model.completions.count, 1))
-            let height = min(max(1, scrollFrame.height * 0.45), rows * 22 + 8)
-            let frame = NSRect(
-                x: scrollFrame.minX + min(leading, max(0, scrollFrame.width - width)),
-                y: scrollFrame.minY + 12,
-                width: width,
-                height: height
-            )
+            let frame = completionFrame(in: scrollFrame)
             if completion.frame != frame { completion.frame = frame }
         }
+    }
+
+    /// Under the caret, or above it when the window has no room below.
+    private func completionFrame(in area: NSRect) -> NSRect {
+        let caret = view.convert(textView.renderedCaretRect(), from: textView)
+        let rows = CGFloat(min(max(model.completions.count, 1), 8))
+        let width = min(280, area.width - 24)
+        let height = rows * CompletionList.rowHeight + CompletionList.padding * 2
+        let x = min(max(area.minX + 12, caret.minX - 14), area.maxX - width - 12)
+        var y = caret.minY - 6 - height
+        if y < area.minY + 8 { y = min(caret.maxY + 6, area.maxY - height - 8) }
+        return NSRect(x: x, y: y, width: width, height: height)
     }
 }

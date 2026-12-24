@@ -1,6 +1,6 @@
 # Picker
 
-`<leader>sf` opens a fuzzy file picker. `<leader>sg` opens live grep. Both use the same prompt: the query is drawn as you type, insert mode shows a caret, and an empty query shows a placeholder. Results narrow to the query. Matched characters are stronger than the rest of the row, and the selected row carries a quiet wash. The prompt names INSERT or NORMAL.
+`<leader>sf` opens a fuzzy file picker. `<leader>sg` opens live grep. The panel floats over the page, which stays dimly visible behind it. Both use the same prompt: the query is drawn as you type, insert mode shows a caret, and an empty query shows a placeholder. Results narrow to the query. Matched characters are stronger than the rest of the row, and the selected row carries a quiet wash. The prompt names INSERT or NORMAL.
 
 ## Sub-features
 

@@ -11,59 +11,78 @@ struct PickerPanel: View {
         if case .picker(let session) = model.prompt { session } else { nil }
     }
 
+    private static let width: CGFloat = 620
+    private static let rowHeight: CGFloat = 32
+    private static let visibleRows = 11
+    /// Text inside the panel lines up on this inset.
+    private static let inset: CGFloat = 20
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        ZStack(alignment: .top) {
+            Color(model.theme.backgroundColor).opacity(0.6)
+                .contentShape(Rectangle())
             if let opened {
-                prompt(opened.picker)
-                results(opened)
-                if let preview = opened.picker.selected?.preview, !preview.isEmpty {
-                    Text(preview)
-                        .font(.system(size: model.theme.monoFont.pointSize, design: .monospaced))
-                        .foregroundStyle(Color(model.theme.dimColor))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, QuillMetrics.sideGutter)
-                        .textSelection(.enabled)
-                }
+                panel(opened)
+                    .frame(maxWidth: Self.width)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 72)
+                    .padding(.bottom, 24)
             }
         }
-        .padding(.bottom, QuillMetrics.verticalInset)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(model.theme.backgroundColor).ignoresSafeArea())
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
         .background(PickerKeyCatcher(model: model))
+    }
+
+    private func panel(_ opened: PickerSession) -> some View {
+        let theme = model.theme
+        let shape = RoundedRectangle(cornerRadius: QuillMetrics.panelRadius, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            prompt(opened.picker)
+            divider
+            results(opened)
+            if let preview = opened.picker.selected?.preview, !preview.isEmpty {
+                divider
+                Text(preview)
+                    .font(.system(size: 12, design: .monospaced))
+                    .lineSpacing(3)
+                    .lineLimit(8)
+                    .foregroundStyle(Color(theme.dimColor))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Self.inset)
+                    .padding(.vertical, 14)
+                    .textSelection(.enabled)
+            }
+        }
+        .background(Color(theme.backgroundColor))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color(theme.textColor).opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 28, y: 12)
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(Color(model.theme.textColor).opacity(0.08))
+            .frame(height: 1)
     }
 
     private func prompt(_ picker: PickerEngine) -> some View {
         let theme = model.theme
         let mono = theme.monoFont
         let line = max(16, ceil(mono.ascender - mono.descender + 4))
-        let modeFont = NSFontManager.shared.convert(theme.bodyFont, toSize: 12)
-        let hintFont = NSFontManager.shared.convert(theme.bodyFont, toSize: mono.pointSize)
+        let small = NSFont.systemFont(ofSize: 11)
         let count = picker.items.count
         let selected = count == 0 ? 0 : picker.selectedIndex + 1
         let caret = caretX(query: picker.query, cursor: picker.queryCursor, font: mono)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                PickerLineField(
-                    text: picker.mode == .insert ? "INSERT" : "NORMAL",
-                    font: modeFont,
-                    color: theme.textColor,
-                    identifier: "quill.picker.mode",
-                    style: .plain
-                )
-                .fixedSize(horizontal: true, vertical: true)
-                Spacer(minLength: 0)
-                Text("\(selected)/\(count)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(theme.dimColor))
-            }
+        return HStack(spacing: 12) {
             ZStack(alignment: .leading) {
                 PickerLineField(
                     text: picker.query,
                     placeholder: queryPlaceholder,
                     font: mono,
                     color: theme.textColor,
-                    placeholderFont: hintFont,
-                    placeholderColor: theme.dimColor,
+                    placeholderFont: mono,
+                    placeholderColor: theme.dimColor.withAlphaComponent(0.7),
                     identifier: "quill.picker.query",
                     style: .query
                 )
@@ -72,25 +91,35 @@ struct PickerPanel: View {
                     Color.clear.frame(width: caret, height: 1)
                     if picker.mode == .insert {
                         PickerCaret(color: theme.accentColor)
-                            .frame(width: 1.5, height: line * 0.72)
+                            .frame(width: 1.5, height: line * 0.8)
+                            .offset(x: -1.5)
                     }
                     Spacer(minLength: 0)
                 }
                 .allowsHitTesting(false)
             }
             .frame(height: line)
-            Rectangle()
-                .fill(Color(theme.accentColor).opacity(0.22))
-                .frame(height: 1)
+            PickerLineField(
+                text: picker.mode == .insert ? "INSERT" : "NORMAL",
+                font: small,
+                color: picker.mode == .insert ? theme.dimColor : theme.accentColor,
+                identifier: "quill.picker.mode",
+                style: .plain
+            )
+            .fixedSize(horizontal: true, vertical: true)
+            Text("\(selected)/\(count)")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Color(theme.dimColor))
         }
-        .padding(.horizontal, QuillMetrics.sideGutter)
-        .padding(.top, QuillMetrics.verticalInset)
+        .padding(.horizontal, Self.inset)
+        .padding(.vertical, 14)
     }
 
     private func results(_ opened: PickerSession) -> some View {
         let picker = opened.picker
         let theme = model.theme
         let style: PickerHighlight.Style = opened.kind == .grep ? .literal : .fuzzy
+        let rows = CGFloat(min(max(picker.items.count, 1), Self.visibleRows))
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -98,7 +127,8 @@ struct PickerPanel: View {
                         Text(picker.query.isEmpty ? "Type to filter" : "No matches")
                             .font(.system(size: 13))
                             .foregroundStyle(Color(theme.dimColor))
-                            .padding(.vertical, 10)
+                            .padding(.horizontal, Self.inset - 8)
+                            .frame(height: Self.rowHeight)
                             .accessibilityIdentifier("quill.picker.empty")
                     } else {
                         ForEach(Array(picker.items.enumerated()), id: \.element.payload) { index, item in
@@ -107,15 +137,15 @@ struct PickerPanel: View {
                         }
                     }
                 }
-                .padding(.horizontal, QuillMetrics.sideGutter)
+                .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .onChange(of: picker.selectedIndex) { _, idx in
                 guard picker.items.indices.contains(idx) else { return }
-                proxy.scrollTo(picker.items[idx].payload, anchor: .center)
+                proxy.scrollTo(picker.items[idx].payload)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxHeight: rows * Self.rowHeight + 16)
     }
 
     private func row(
@@ -129,28 +159,32 @@ struct PickerPanel: View {
         let selected = index == picker.selectedIndex
         let commands = kind == .commands
         let titleColor = item.dimmed ? theme.dimColor : theme.textColor
-        return HStack(alignment: .firstTextBaseline, spacing: 16) {
+        // Commands and file names are read, not aligned. Grep rows are source.
+        let titleFont = kind == .grep ? theme.monoFont : NSFont.systemFont(ofSize: 13.5)
+        let detailFont = NSFont.systemFont(ofSize: 12)
+        return HStack(alignment: .firstTextBaseline, spacing: 14) {
             PickerLineField(
                 text: item.title,
                 attributed: pickerAttributed(
                     item.title,
                     query: picker.query,
                     style: style,
-                    font: theme.monoFont,
+                    font: kind == .grep ? NSFontManager.shared.convert(titleFont, toSize: 12) : titleFont,
                     matched: titleColor,
                     unmatched: theme.dimColor
                 ),
-                font: theme.monoFont,
+                font: titleFont,
                 color: titleColor,
                 identifier: "quill.picker.result",
                 style: .rich
             )
-            .frame(maxWidth: commands ? .infinity : 560, alignment: .leading)
+            .frame(maxWidth: commands ? .infinity : nil, alignment: .leading)
+            .layoutPriority(1)
             if commands {
                 if !item.subtitle.isEmpty {
                     PickerLineField(
-                        text: item.subtitle,
-                        font: NSFontManager.shared.convert(theme.monoFont, toSize: 12),
+                        text: Self.shortcutLabel(item.subtitle),
+                        font: detailFont,
                         color: theme.dimColor,
                         identifier: "quill.picker.shortcut",
                         style: .plain,
@@ -158,43 +192,51 @@ struct PickerPanel: View {
                     )
                     .fixedSize(horizontal: true, vertical: true)
                 }
-            } else if !item.subtitle.isEmpty {
-                PickerLineField(
-                    text: item.subtitle,
-                    attributed: pickerAttributed(
-                        item.subtitle,
-                        query: picker.query,
-                        style: style,
-                        font: theme.monoFont,
-                        matched: theme.textColor,
-                        unmatched: theme.dimColor
-                    ),
-                    font: NSFontManager.shared.convert(theme.monoFont, toSize: 12),
-                    color: theme.dimColor,
-                    identifier: "quill.picker.snippet",
-                    style: .rich
-                )
-                .frame(maxWidth: 320, alignment: .leading)
-            }
-            if !commands {
+            } else {
+                if !item.subtitle.isEmpty, item.subtitle != item.title {
+                    PickerLineField(
+                        text: item.subtitle,
+                        attributed: pickerAttributed(
+                            item.subtitle,
+                            query: picker.query,
+                            style: style,
+                            font: detailFont,
+                            matched: theme.textColor,
+                            unmatched: theme.dimColor
+                        ),
+                        font: detailFont,
+                        color: theme.dimColor,
+                        identifier: "quill.picker.snippet",
+                        style: .rich
+                    )
+                }
                 Spacer(minLength: 0)
             }
         }
-        .padding(.vertical, 6)
-        .padding(.leading, selected ? 10 : 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Self.inset - 8)
+        .frame(maxWidth: .infinity, minHeight: Self.rowHeight, maxHeight: Self.rowHeight, alignment: .leading)
         .background(
-            selected
-                ? Color(theme.accentColor).opacity(0.10)
-                : Color.clear
+            selected ? Color(theme.accentColor).opacity(0.13) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
-        .overlay(alignment: .leading) {
-            if selected {
-                Rectangle()
-                    .fill(Color(theme.accentColor).opacity(0.85))
-                    .frame(width: 2)
+    }
+
+    /// `⌘S :w :write` reads as `⌘S   :w`. The first ex name is enough to learn
+    /// it, and `<leader>` is spelled the way it is pressed.
+    static func shortcutLabel(_ bindings: String) -> String {
+        var sawEx = false
+        var parts: [String] = []
+        for part in bindings.split(separator: " ") {
+            if part.hasPrefix(":") {
+                if sawEx { continue }
+                sawEx = true
             }
+            parts.append(
+                part.replacingOccurrences(of: "<leader>", with: "leader ")
+                    .replacingOccurrences(of: "<CR>", with: "↩")
+            )
         }
+        return parts.joined(separator: "   ")
     }
 
     private var queryPlaceholder: String {

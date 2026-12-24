@@ -64,7 +64,9 @@ final class OperatorTests: XCTestCase {
     }
 
     func testDeleteParagraph() {
-        XCTAssertVim("█aaa\nbbb\n\nccc", keys: "d}", "█\n\nccc")
+        // From column 0 an exclusive motion to column 0 covers whole lines.
+        XCTAssertVim("█aaa\nbbb\n\nccc", keys: "d}", "█\nccc")
+        XCTAssertVim("a█aa\nbbb\n\nccc", keys: "d}", "█a\n\nccc")
     }
 
     func testDeleteSentence() {

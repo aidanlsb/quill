@@ -79,6 +79,22 @@ final class MotionTests: XCTestCase {
         XCTAssertVim("█foo,bar baz", keys: "E", "foo,ba█r baz")
     }
 
+    func testWordEndBackward() {
+        XCTAssertVim("foo bar b█az", keys: "ge", "foo ba█r baz")
+        XCTAssertVim("foo bar █baz", keys: "ge", "foo ba█r baz")
+        XCTAssertVim("foo.b█ar", keys: "ge", "foo█.bar")
+        XCTAssertVim("foo bar b█az", keys: "2ge", "fo█o bar baz")
+        XCTAssertVim("foo\n\nb█ar", keys: "ge", "foo\n█\nbar")
+        XCTAssertVim("foo\n█\nbar", keys: "ge", "fo█o\n\nbar")
+        XCTAssertVim("a.b c█d", keys: "gE", "a.█b cd")
+        XCTAssertVim("  f█oo", keys: "ge", "█  foo")
+        XCTAssertVim("█foo", keys: "ge", "█foo")
+    }
+
+    func testDeleteWordEndBackwardIsInclusive() {
+        XCTAssertVim("foo b█ar", keys: "dge", "fo█r")
+    }
+
     func testCountWord() {
         XCTAssertVim("█one two three four", keys: "2w", "one two █three four")
         XCTAssertVim("one two █three four", keys: "2b", "█one two three four")

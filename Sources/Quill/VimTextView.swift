@@ -324,7 +324,6 @@ final class VimTextView: NSTextView {
                 p.lineHeightMultiple = QuillMetrics.directoryLineHeight
             } else {
                 p.lineHeightMultiple = theme.lineHeight
-                p.paragraphSpacing = theme.paragraphSpacing
             }
             return p
         }()
@@ -437,7 +436,7 @@ final class VimTextView: NSTextView {
             QuillPerfSplit.add("syncTokenMs", since: tokenBegan)
         }
         setSelectedRange(NSRange(location: clampUTF16(engine.cursor), length: 0))
-        if let sel = engine.visualSelection, engine.mode.isVisual {
+        if let sel = engine.visualSelection {
             let loc = clampUTF16(sel.lowerBound)
             let end = clampUTF16(sel.upperBound)
             setSelectedRange(NSRange(location: loc, length: max(0, end - loc)))
@@ -496,7 +495,7 @@ final class VimTextView: NSTextView {
         }
         let dirty = result.edits.first?.range.lowerBound
         setSelectedRange(NSRange(location: clampUTF16(engine.cursor), length: 0))
-        if let sel = engine.visualSelection, engine.mode.isVisual {
+        if let sel = engine.visualSelection {
             let loc = clampUTF16(sel.lowerBound)
             let end = clampUTF16(sel.upperBound)
             setSelectedRange(NSRange(location: loc, length: max(0, end - loc)))
@@ -656,13 +655,15 @@ final class VimTextView: NSTextView {
         if probing {
             StartupProbe.noteDrew(length: length, styled: styled)
         }
-        guard isDirectoryBuffer, engine != nil else { return }
-        drawDirectoryDecorations(in: dirtyRect)
     }
 
+    /// Everything Quill paints around the text goes here. TextKit 2 puts the
+    /// glyphs in their own layers above this one, and ink added after
+    /// `super.draw` never reaches the screen.
     override func drawBackground(in rect: NSRect) {
         if isDirectoryBuffer {
             drawDirectoryBackground(in: rect)
+            drawDirectoryDecorations(in: rect)
             return
         }
         super.drawBackground(in: rect)
@@ -995,6 +996,7 @@ final class VimTextView: NSTextView {
             // The edit did not change tokens. AppKit shifted the runs already
             // on this line; painting them again invalidates layout past the caret.
             shiftCoverage(for: edits)
+            settleBlankLineSpacing(after: edits)
             didApplyDocumentStyle = true
             return
         }
@@ -1030,9 +1032,49 @@ final class VimTextView: NSTextView {
         if let styleLimit, !styleLimit.isEmpty {
             noteStyled(styleLimit)
         }
+        settleBlankLineSpacing(after: edits)
         didApplyDocumentStyle = true
         imagePreviews.restoreSpacing(in: styleLimit)
         noteContentSizeChanged()
+    }
+
+    /// Only empty lines carry paragraph spacing. Enter, `o`, `dd`, and typing
+    /// onto an empty line change which lines are empty without changing any
+    /// token, so the plain-shift path would keep the spacing AppKit copied from
+    /// the neighbor. Fix the edited lines and the one on each side.
+    private func settleBlankLineSpacing(after edits: [TextEdit]) {
+        guard !edits.isEmpty, let storage = textStorage, !isDirectoryBuffer else { return }
+        let buffer = engine.buffer
+        guard storage.length == (string as NSString).length, buffer.lineCount > 0 else { return }
+        var lines = IndexSet()
+        for edit in edits {
+            let lower = min(edit.range.lowerBound, buffer.count)
+            let upper = min(lower + edit.replacement.utf16.count, buffer.count)
+            let first = buffer.lineIndex(containing: lower)
+            let last = buffer.lineIndex(containing: upper)
+            lines.insert(integersIn: max(0, first - 1)...min(buffer.lastLine, last + 1))
+        }
+        var began = false
+        for index in lines {
+            let span = buffer.lineFullRange(at: index)
+            let range = nsRange(span)
+            guard range.length > 0, NSMaxRange(range) <= storage.length else { continue }
+            let current = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+            guard theme.isBodyParagraphStyle(current) else { continue }
+            let probe = span.lowerBound..<(span.lowerBound + 1)
+            if tokenizer.spans(overlapping: probe).contains(where: { $0.token == .fence || $0.token == .frontmatter }) {
+                continue
+            }
+            let empty = buffer.line(index).content.isEmpty
+            let want = empty ? theme.blankLineSpacing : 0
+            if let current, abs(current.paragraphSpacing - want) < 0.5 { continue }
+            if !began {
+                storage.beginEditing()
+                began = true
+            }
+            storage.addAttribute(.paragraphStyle, value: theme.paragraphStyle(spacing: want), range: range)
+        }
+        if began { storage.endEditing() }
     }
 
     /// Replacing the bullet or the checkbox changes the hanging indent without
@@ -1248,16 +1290,17 @@ final class VimTextView: NSTextView {
         return tallest
     }
 
-    /// Em box of the font on this line, in text-view coordinates, wide enough for
+    /// Em box of the tallest font on this row, in text-view coordinates, wide enough for
     /// the end-of-line cell. This is not the line fragment.
     func lineGlyphBounds(atUTF16 index: Int) -> NSRect? {
         guard let line = lineMetrics(atUTF16: index, forcingLayout: true) else { return nil }
         let caretFont = font(atUTF16: index)
-        let em = caretFont.ascender - caretFont.descender
+        let extent = rowFontExtent(line.row, fallback: caretFont)
+        let em = extent.ascender - extent.descender
         let space = (" " as NSString).size(withAttributes: [.font: caretFont]).width
         return NSRect(
             x: line.lineMinX,
-            y: line.baselineY - caretFont.ascender,
+            y: line.baselineY - extent.ascender,
             width: max(line.lineWidth + space, 1),
             height: max(1, em)
         )
@@ -1307,6 +1350,7 @@ final class VimTextView: NSTextView {
             caretChrome.glyph = glyph
             caretChrome.glyphFont = font(atUTF16: index)
             caretChrome.glyphColor = redraw
+            caretChrome.glyphBaseline = caretRowAscender
         } else {
             caretChrome.glyph = nil
         }
@@ -1318,6 +1362,8 @@ final class VimTextView: NSTextView {
         placedPainted = painted.caretRGB()
     }
 
+    /// Distance from the top of the caret cell to the baseline.
+    private var caretRowAscender: CGFloat = 0
     private var placedMode: Mode?
     private var placedIndex = -1
     private var placedPainted: CaretRGB?
@@ -1338,22 +1384,41 @@ final class VimTextView: NSTextView {
     private func caretRect(forcingLayout: Bool) -> NSRect? {
         let index = caretUTF16()
         let caretFont = font(atUTF16: index)
-        guard let metrics = caretBaseline(atUTF16: index, forcingLayout: forcingLayout) else {
+        guard let metrics = lineMetrics(atUTF16: index, forcingLayout: forcingLayout) else {
             return nil
         }
         let shape: CaretShape = engine.mode == .insert ? .beam : .block
         let advance = glyphAdvance(atUTF16: index, font: caretFont)
         let scale = Double(window?.backingScaleFactor ?? 2)
+        let extent = rowFontExtent(metrics.row, fallback: caretFont)
+        caretRowAscender = extent.ascender
         let box = CaretGeometry.box(
             shape: shape,
             glyphAdvance: Double(advance),
-            ascender: Double(caretFont.ascender),
-            descender: Double(caretFont.descender),
+            ascender: Double(extent.ascender),
+            descender: Double(extent.descender),
             originX: Double(metrics.originX),
             baselineY: Double(metrics.baselineY),
             beamPointWidth: CaretGeometry.beamPointWidth(backingScale: scale)
         )
         return alignedCaretRect(NSRect(x: box.x, y: box.y, width: box.width, height: box.height))
+    }
+
+    /// The caret keeps one height along a screen row: the em box of the tallest
+    /// font on that row. Without this, `#` markers, inline code, and bold in a
+    /// heading each resized the caret as it moved across them.
+    private func rowFontExtent(_ row: NSRange?, fallback: NSFont) -> (ascender: CGFloat, descender: CGFloat) {
+        var ascender = fallback.ascender
+        var descender = fallback.descender
+        guard let storage = textStorage, let row, row.length > 0, NSMaxRange(row) <= storage.length else {
+            return (ascender, descender)
+        }
+        storage.enumerateAttribute(.font, in: row, options: [.longestEffectiveRangeNotRequired]) { value, _, _ in
+            guard let font = value as? NSFont else { return }
+            ascender = max(ascender, font.ascender)
+            descender = min(descender, font.descender)
+        }
+        return (ascender, descender)
     }
 
     private func alignedCaretRect(_ rect: NSRect) -> NSRect {
@@ -1633,13 +1698,8 @@ final class VimTextView: NSTextView {
         var baselineY: CGFloat
         var lineMinX: CGFloat
         var lineWidth: CGFloat
-    }
-
-    private func caretBaseline(
-        atUTF16 index: Int,
-        forcingLayout: Bool
-    ) -> (originX: CGFloat, baselineY: CGFloat)? {
-        lineMetrics(atUTF16: index, forcingLayout: forcingLayout).map { ($0.originX, $0.baselineY) }
+        /// Document UTF-16 range of the screen row, when there is one.
+        var row: NSRange? = nil
     }
 
     /// Baseline and leading edge of the glyph, in text-view coordinates.
@@ -1712,12 +1772,14 @@ final class VimTextView: NSTextView {
         guard let line else { return nil }
         let lineBounds = line.typographicBounds
         let lineMinX = container.x + fragmentFrame.minX + lineBounds.minX
+        let row = NSRange(location: fragmentStart + line.characterRange.location, length: line.characterRange.length)
         if let segment = segmentMetrics(atUTF16: clamped, layout: lm) {
             return LineMetrics(
                 originX: container.x + segment.x,
                 baselineY: container.y + segment.baseline,
                 lineMinX: lineMinX,
-                lineWidth: max(0, lineBounds.width)
+                lineWidth: max(0, lineBounds.width),
+                row: row
             )
         }
         // No segment: an empty paragraph. It has one row, which starts at
@@ -2012,6 +2074,8 @@ extension VimTextView {
         columnWidth = model.theme.columnWidth
         setImageContext(enabled: model.showImages, filePath: directory ? nil : model.document.url?.path)
         isDirectoryBuffer = directory
+        // A listing is file names, not prose: Enter there must not add a bullet.
+        engine.continuesLines = !directory
         directoryURL = url
         directoryEntries = entries
         if directoryChanged { invalidateDirectoryStyle() }
